@@ -43,6 +43,23 @@ def text_size(values):
     return sum(len(v) for v in values if isinstance(v, (str, bytes)))
 
 
+def fresh_peak():
+    """Forget the resident peak so far, so that the next reading is one test's own."""
+    try:
+        with open("/proc/self/clear_refs", "w", encoding="ascii") as f:
+            f.write("5")
+    except OSError:
+        pass
+
+
+def peak():
+    with open("/proc/self/status", encoding="ascii", errors="replace") as f:
+        for line in f:
+            if line.startswith("VmHWM:"):
+                return int(line.split()[1])
+    return 0
+
+
 def key_of(found, value):  # apart, so that no closure of `holders` is itself a holder
     for key, held in list(found.items())[:20000]:
         if held is value:
@@ -111,10 +128,12 @@ class Memory:
         self.count += 1
         if self.worker and self.count in WORKER_AT:
             self.census(self.count)
+        fresh_peak()
         self.before = rss()
         yield
         now = rss()
-        self.file.write(f'{{"n":{self.count},"b":{self.before >> 10},"a":{now >> 10},"id":{json.dumps(item.nodeid[:200])}}}\n')
+        self.file.write(f'{{"n":{self.count},"t":{time.time():.1f},"b":{self.before >> 10},"a":{now >> 10},"p":{peak()},'
+                        f'"id":{json.dumps(item.nodeid[:200])}}}\n')
         if self.count % 200 == 0:
             self.file.flush()
 
