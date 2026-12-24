@@ -5,6 +5,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -244,3 +245,46 @@ def test_an_automatic_start_says_its_own_word_only(phone, reader):
     (state / "panic_stop.flag").write_bytes(b"panic")
     stopped = status("start", "automatic")
     assert (stopped.stdout, stopped.stderr) == ("stopped\n", "")
+
+
+@pytest.mark.parametrize("port", ["8765", "not a port"])
+def test_a_saved_stop_is_the_readers_own_input_whatever_else_is_broken(phone, port):
+    """No port, Linux entry or body file is needed: Stop pressed while a core starts has nothing else to reach."""
+    from ouroboros.installation_stop import panic_input
+
+    state, status = phone
+    (state / "server_port").write_text(port, encoding="utf-8")
+    saved = status("panic")
+    assert (saved.returncode, saved.stdout, saved.stderr) == (0, "saved\n", "")
+    first = panic_input(state.parent)
+    assert first and [path.name for path in state.iterdir() if "panic" in path.name] == ["panic_stop.flag"]
+    assert status("panic").returncode == 0 and panic_input(state.parent) != first, "a second press is an input of its own"
+
+
+@pytest.mark.parametrize("standing", [True, False])
+def test_a_start_hands_its_launcher_the_stop_it_answers(phone, standing):
+    """The launcher looks at Panic's name seconds later: without this it would take a Stop pressed in between for the
+    one its owner's Start answered. A shell whose ``stat`` cannot say hands on nothing, and the launcher looks itself."""
+    state, status = phone
+    base = state.parents[4]
+    seen, flag = base / "seen", state / "panic_stop.flag"
+    if standing:
+        assert status("panic").stdout == "saved\n"
+    for name, body in (("setsid", f'printf "%s\\n" "$@" > "{seen}"'), ("unshare", "exit 1")):
+        tool = base / "fake-bin" / name
+        tool.parent.mkdir(exist_ok=True)
+        tool.write_text(f"#!/bin/sh\n{body}\n", encoding="utf-8")
+        tool.chmod(0o755)
+    payload = base / "rootfs/opt/ouroboros/launcher/current/launcher.py"
+    payload.parent.mkdir(parents=True)
+    payload.touch()
+    assert status("start", "owner").stdout == "starting\n"
+    deadline = time.monotonic() + 10
+    while not seen.exists() or "--seed-bundle" not in seen.read_text(encoding="utf-8"):
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    [stood] = [line.split("=", 1)[1] for line in seen.read_text(encoding="utf-8").splitlines()
+               if line.startswith("OUROBOROS_PANIC_AT_START=")]
+    says = subprocess.run(["stat", "-c", "%i %Y", str(state)], capture_output=True).returncode == 0
+    entry = flag.stat() if standing else None
+    assert stood == (f"{entry.st_ino} {int(entry.st_mtime)}" if standing and says else "" if standing else "none")

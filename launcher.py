@@ -103,7 +103,8 @@ from ouroboros.launcher_onboarding import (
 )
 from ouroboros.launcher_background import (Background, DesktopApi, activate_running_instance, background_env, other_copy_line,
                                            request_panic_consciousness_start, request_tray_cleanup,
-                                           restore_tray_after_handoff, stop_tray_before_exit, yield_to_panic_exit)
+                                           restore_tray_after_handoff, stop_tray_before_exit, watch_saved_panic,
+                                           yield_to_panic_exit)
 from ouroboros.launcher_server_reaper import (PanicExit, QuitEngineStop, end_process, kill_runtime_orphans,
                                               reap_same_install_strays as _reap_same_install_strays_impl)
 from ouroboros.launcher_startup_failure import CrashFuse, FailurePageApi, StartOutput, StartupFailure, log_hint, show_git_required
@@ -1205,12 +1206,9 @@ def main(argv=()):
                 port = _read_port_file()
             existing_url = f"http://127.0.0.1:{port}"
             print(f"Ouroboros is already running at {existing_url}", file=sys.stderr)
-            # Desktop-icon launches have no visible stderr, so the notice
-            # alone reads as "Open does nothing". Surface the running
-            # instance the same way a fresh headless boot would — open the
-            # default browser at it. Bounded join: the open rides a daemon
-            # thread (see _open_browser_detached), and returning immediately
-            # would end the process under the opener before it fires.
+            # A desktop icon shows no stderr, so the notice alone reads as "Open does nothing": open the default browser
+            # at the running instance, as a fresh headless boot would. Bounded join: the open rides a daemon thread
+            # (_open_browser_detached), and an immediate return would end the process before it fires.
             if not _external_ui:
                 _open_browser_detached(existing_url).join(timeout=5.0)
             return
@@ -1269,6 +1267,8 @@ def main(argv=()):
         background.listen(PID_FILE)
         atexit.unregister(finalizer)  # after CLR's unload registration: dispose the icon while CLR still lives
         atexit.register(finalizer)
+    elif "OUROBOROS_PANIC_AT_START" in os.environ:  # Android's Start: until a core answers, Stop is only a saved file
+        watch_saved_panic(_shutdown_event, lambda: (_agent_proc, _agent_job), _panic_exiting)
     if _shutdown_event.is_set():
         return  # Early Panic owns persistence and exit; bootstrap must not start beside it.
 

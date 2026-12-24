@@ -109,19 +109,27 @@ public final class CoreService extends Service {
                 if (request != operation.get()) return;
                 boolean starting = false;
                 if ("panic".equals(action)) {
+                    // Saved first: a core that is starting, or hangs, is ended by its launcher at that file. Then the
+                    // core is asked, which stops at once and says so. Neither waits for or depends on the other.
+                    boolean saved = false, confirmed = false;
+                    try { RuntimeClient.control("panic", "owner"); saved = true; }
+                    catch (Exception unsaved) { android.util.Log.e("OuroborosHost", "Stop was not saved", unsaved); }
                     try {
-                        RuntimeClient.control("port", "owner");
+                        try { RuntimeClient.control("port", "owner"); }
+                        catch (Exception unread) { /* the port known so far: a broken file is no reason not to ask */ }
                         RuntimeClient.panic();
-                    } catch (RuntimeClient.Unconfirmed unconfirmed) {
-                        // The stop runs; only its saved mark is unconfirmed. Not an ongoing "Action failed" (#5015).
-                        android.util.Log.e("OuroborosHost", "Panic requested; not confirmed", unconfirmed);
-                        getSystemService(NotificationManager.class).notify(2, new Notification.Builder(this, CHANNEL)
-                                .setSmallIcon(android.R.drawable.ic_menu_manage).setContentTitle("Ouroboros")
-                                .setContentText("Stop requested. The core has not confirmed it; open status to check.")
-                                .setContentIntent(PendingIntent.getActivity(this, 0,
-                                        new Intent(this, MainActivity.class),
-                                        PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build());
+                        confirmed = true;
+                    } catch (Exception unanswered) {
+                        android.util.Log.e("OuroborosHost", "Panic was not confirmed by the core", unanswered);
                     } finally { stopForeground(STOP_FOREGROUND_REMOVE); stopSelf(startId); }
+                    // Never an ongoing "Action failed" with the agent's own controls (#5015).
+                    if (!confirmed) getSystemService(NotificationManager.class).notify(2, new Notification.Builder(this, CHANNEL)
+                            .setSmallIcon(android.R.drawable.ic_menu_manage).setContentTitle("Ouroboros")
+                            .setContentText(saved ? "Stop saved. The core has not confirmed it; open status to check."
+                                    : "Stop was not confirmed. Open status and press Stop again.")
+                            .setContentIntent(PendingIntent.getActivity(this, 0,
+                                    new Intent(this, MainActivity.class),
+                                    PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE)).build());
                     return;
                 }
                 if (bridgeFailure != null)
