@@ -10,6 +10,10 @@ on:
         description: The commit whose gate runs, and whose tree it tests
         required: true
         type: string
+      only:
+        description: Tests to run alone in the gate's own environment, instead of the whole suite
+        default: ''
+        type: string
       machines:
         description: JSON list of {beside, workers}
         default: '[{"beside": 0, "workers": ""}, {"beside": 3, "workers": ""}, {"beside": 3, "workers": "8"}]'
@@ -19,7 +23,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: w6-gate-${{ github.ref }}-${{ inputs.sha }}
+  group: w6-gate-${{ github.ref }}-${{ inputs.sha }}-${{ inputs.only }}
   cancel-in-progress: true
 
 jobs:
@@ -55,6 +59,7 @@ jobs:
         env:
           SHA: ${{ inputs.sha }}
           BESIDE: ${{ matrix.beside }}
+          W6_ONLY: ${{ inputs.only }}
           OUROBOROS_PREFLIGHT_TEST_WORKERS: ${{ matrix.workers }}  # empty: one a core, as an install asks
         run: |
           free -m; nproc

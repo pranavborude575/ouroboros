@@ -27,7 +27,11 @@ ctx = SimpleNamespace(repo_dir=install, drive_root=data, task_id="w6", task_meta
                       emit_progress_fn=lambda text: print("===", text, flush=True))
 began = time.time()
 # As a reviewed commit calls it (ouroboros/tools/review_helpers.py).
-verdict = run_hermetic_pytest(install, phase=PRE_COMMIT_PHASE, selected=True, max_output=60_000, ctx=ctx)
+only = os.environ.get("W6_ONLY", "").split()
+ask = {"pytest_args": [*only, "-p", "no:cacheprovider", "--tb=long"]} if only else {"selected": True}
+verdict = run_hermetic_pytest(install, phase=PRE_COMMIT_PHASE, max_output=60_000, ctx=ctx, **ask)
+if only:
+    print("\n=== ONLY", only, "\n", verdict or "GREEN", flush=True)
 said = "ACCEPTED" if verdict is None else verdict
 said += "\n" + json.dumps(getattr(ctx, "_preflight_test_disclosure", None) or {}, default=str)[:6000]
 (out / "gate.json").write_text(json.dumps({"seconds": round(time.time() - began), "began": began, "accepted": verdict is None,
