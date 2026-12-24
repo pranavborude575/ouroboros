@@ -126,7 +126,7 @@ def schedule_subagent_properties() -> Dict[str, Any]:
             # self_worktree (the trap behind the read-only-audit cancel-storm). It is NOT
             # an acting VALID_WRITE_SURFACES member — it normalizes to the omit path.
             "enum": ["read_only", "self_worktree", "external_workspace", "genesis"],
-            "description": "read_only (default) keeps native child/nanny read-only. Which acting surfaces this install allows now stands in Runtime context (mutative_subagent_surfaces).",
+            "description": "read_only (default) keeps native child/nanny read-only. Which acting surfaces are allowed now for my own folder stands in Runtime context (mutative_subagent_surfaces); for another folder self_worktree can differ.",
         },
         "write_root": {"type": "string", "description": "Folder whose files an external_workspace child writes directly, shared: an ordinary folder, or inside Git the worktree root (a subfolder is refused: name it in objective). Omitted: workspace_root, else my own folder; work without a folder gets one new Git tree its helpers share. Never runtime data, including installed skills. Other surfaces ignore it."},
         "directory_strategy": {
@@ -228,6 +228,9 @@ def schedule_subagent_param_names() -> frozenset:
 
 _INTERNAL_SCHEDULE_OPTIONS: frozenset = frozenset()
 SCHEDULE_REFUSAL = "⚠️ TOOL_ARG_ERROR (schedule_subagent): "
+_STRICT_SCHEMA = ("Use the strict schema: subagent_id, objective, expected_output, optional role/context/constraints/"
+                  "memory_mode/workspace_root/effort and (for mutative children) write_surface/write_root/"
+                  "protected_paths_grant/external_tool_grants.")
 
 
 def one_refusal(problems: list) -> str:
@@ -243,8 +246,7 @@ def _shape_problems(params: Dict[str, Any], unsupported: Any) -> tuple[list[str]
     The shape pass checks each field on its own. Checks that depend on other fields, the parent's grants
     or the route follow once these pass.
     """
-    problems = [f"unsupported argument(s): {', '.join(unsupported)}. It takes " + ", ".join(schedule_subagent_properties())
-                ] if unsupported else []
+    problems = [f"unsupported argument(s): {', '.join(unsupported)}. {_STRICT_SCHEMA}"] if unsupported else []
     if params.get("mode") not in (None, "ask", "plan", "agent"):
         problems.append("mode must be ask, plan or agent.")
     deadline_at = str(params.get("deadline_at") or "").strip()
