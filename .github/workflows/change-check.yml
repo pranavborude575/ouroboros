@@ -1,7 +1,7 @@
 # Throwaway, never merged (razzant/ouroboros#6040): one whole pass as the Linux post-merge check runs it, with the memory of
 # every test process written down. It reads the repository and writes nothing.
 name: Check a change
-run-name: Memory of the whole suite in parts (#6040)
+run-name: The whole suite's list in one process (#6040)
 
 on:
   workflow_dispatch:
@@ -46,29 +46,12 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: '22'
-      - name: Run the whole suite
-        id: selected
-        timeout-minutes: 300
-        run: |
-          free -m; nproc
-          nohup python3 -I -S tests/_w6_sampler.py > /tmp/w6-sampler.log 2>&1 &
-          python scripts/run_tests.py --selected --full-tests --test-reason "measure the memory of the whole pass (#6040)" --base "$BASE" --keep-going --evidence-dir "$RUNNER_TEMP/measure" || { echo "runner exit $?"; echo "outcome=failure" >> "$GITHUB_OUTPUT"; }
-      - name: Read its record as the post-merge check does (nothing is handed over)
-        if: ${{ !cancelled() }}
+      - name: Collect the whole suite in one process, run nothing
         timeout-minutes: 30
-        run: |
-          python scripts/post_merge_check.py classify --evidence-dir "$RUNNER_TEMP/measure" --lint --size --base "$BASE" --selected-outcome "${{ steps.selected.outputs.outcome || 'success' }}" || echo "classify exit $?"
-          python scripts/post_merge_check.py summary --evidence-dir "$RUNNER_TEMP/measure" --attempt 1 --os linux || echo "summary exit $?"
-      - name: Upload what was written down
-        if: ${{ !cancelled() }}
+        run: python -I -S scripts/safe_test.py --timeout 1500 -- python tests/_w6_collect.py /tmp/w6-collect
+      - name: Upload the ids
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: w6-memory-${{ github.run_id }}-${{ github.run_attempt }}
-          path: |
-            /tmp/w6-memory/
-            /tmp/w6-sampler.log
-            ${{ runner.temp }}/measure/parallel*/events.jsonl
-            ${{ runner.temp }}/measure/classification.json
-            ${{ runner.temp }}/measure/selection.json
+          name: w6-collect-${{ github.run_id }}
+          path: /tmp/w6-collect/ids.json
           retention-days: 14
-          if-no-files-found: warn
