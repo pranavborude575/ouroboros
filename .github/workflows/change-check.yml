@@ -68,7 +68,11 @@ jobs:
           export OUROBOROS_DATA_DIR="$RUNNER_TEMP/data" OUROBOROS_REPO_DIR="$RUNNER_TEMP/install"
           python w6/gate.py "$RUNNER_TEMP/install" /tmp/w6-memory || echo "driver exit $?"
           free -m; df -h / | tail -1
-          mkdir -p /tmp/w6-evidence; cd "$RUNNER_TEMP/.test-evidence" && find . -name '*.json' -size -40M ! -name '*.previous*' | head -400 | xargs -r cp --parents -t /tmp/w6-evidence
+          # The gate's own folder (the one its log names): its verdict, its lanes, and the journal of every part.
+          mkdir -p /tmp/w6-evidence; for d in "$RUNNER_TEMP"/.test-evidence/run-*/; do
+            [ -f "$d/result.json" ] && ls "$d"/inventory-*.jsonl >/dev/null 2>&1 || continue
+            mkdir -p "/tmp/w6-evidence/$(basename "$d")"; cp "$d"/result.json "$d"/inventory-*.jsonl "$d"/selection.json "/tmp/w6-evidence/$(basename "$d")" 2>/dev/null || true
+          done; du -sh /tmp/w6-evidence; ls -R /tmp/w6-evidence | head -40
       - name: Upload what was written down
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
