@@ -717,8 +717,10 @@ class LocalModelManager:
         after_install: bool = False,
     ) -> None:
         """Start the server; rechecks the runtime before Popen unless its caller just did (``runtime_checked``)."""
+        from ouroboros.server_control import panic_termination_requested
+
         with self._lock:
-            if self._panic_requested:
+            if self._panic_requested or panic_termination_requested():
                 raise RuntimeError("Local model startup cancelled by Panic")
             if self._proc is not None and self._proc.poll() is None:
                 raise RuntimeError("Local model server is already running")
@@ -801,7 +803,9 @@ class LocalModelManager:
                            else f"Could not start the local model server: {error}")
             raise RuntimeError(self._error) from error
         self._starting = proc  # its health wait records its end, and only that end may start it on the processor
-        if self._panic_requested:
+        from ouroboros.server_control import panic_termination_requested
+
+        if self._panic_requested or panic_termination_requested():  # also one that found no manager to ask
             self.panic_stop(request_only=True)
         try:  # the session's custody row; one that cannot be written never stops the start
             from ouroboros.config import DATA_DIR

@@ -724,9 +724,12 @@ class Background:
 
         def stop() -> None:  # after the captured stops: the census could end the server before its tree is captured
             walked.wait(CAPTURED_STOP_WAIT_SEC)
-            from ouroboros.server_control import execute_panic_stop
+            try:
+                from ouroboros.server_control import execute_panic_stop
 
-            execute_panic_stop(None, None, data_dir=DATA_DIR, panic_exit_code=PANIC_EXIT_CODE, log=log)
+                execute_panic_stop(None, data_dir=DATA_DIR, panic_exit_code=PANIC_EXIT_CODE, log=log)
+            except BaseException:  # the stop itself could not be loaded: the accepted Panic still ends this process
+                os._exit(PANIC_EXIT_CODE)
 
         try:  # A main() returning at the shutdown latch must not lose the stop marker.
             threading.Thread(target=stop, name="ouroboros-indicator-panic", daemon=False).start()
