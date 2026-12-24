@@ -81,13 +81,16 @@ STUBS = {
     "ai/ouroboros/android/RuntimeClient.java": """package ai.ouroboros.android; class RuntimeClient {
         static final java.util.List<String> calls=new java.util.ArrayList<>();
         static final class Unconfirmed extends java.io.IOException { Unconfirmed(String m) { super(m); } }
-        static boolean stopped=true, healthFailure=false, controlFailure=false, panicUnconfirmed=false;
+        static boolean stopped=true, healthFailure=false, controlFailure=false, panicUnconfirmed=false,
+            portUnread=false, unanswered=false, unsaved=false;
         static Runnable onHealth;
         static String startResult="running";
         static String dnsConfiguration(java.util.List<java.net.InetAddress> values) { return ""; }
         static void updateDns(String value) {}
         static String control(String action,String intent) throws Exception {
             calls.add(action+":"+intent);
+            if (action.equals("port") && portUnread) throw new java.io.IOException("Invalid runtime port");
+            if (action.equals("panic") && unsaved) throw new java.io.IOException("Permission denied");
             if (action.equals("start")) {
                 if (controlFailure) throw new java.io.IOException("control-failure");
                 if (intent.equals("automatic") && stopped) return "stopped";
@@ -102,6 +105,7 @@ STUBS = {
         }
         static org.json.JSONObject request(String path,String method,org.json.JSONObject body) throws Exception {
             calls.add(path);
+            if (path.equals("/api/command") && unanswered) throw new java.net.ConnectException("refused");
             if (path.equals("/api/command")) stopped=true;
             if (path.equals("/api/command") && panicUnconfirmed) throw new Unconfirmed("HTTP 503: panic_unconfirmed");
             if (path.equals("/api/health") && onHealth!=null) { Runnable hook=onHealth; onHealth=null; hook.run(); }
@@ -156,8 +160,22 @@ public class LifecycleTest {
                 require(RuntimeClient.calls.contains("/api/command"),"Panic not sent");
                 require(service.notifications.messages.stream().noneMatch(m->m.startsWith("Action failed")),
                     "an accepted but unconfirmed Panic was reported as a failed action");
-                require(service.notifications.messages.stream().anyMatch(m->m.startsWith("Stop requested.")),
+                require(service.notifications.messages.stream().anyMatch(m->m.startsWith("Stop saved.")),
                     "the unconfirmed Panic was not reported");
+            } else if (scenario.startsWith("stop_")) { // saved first, then the core is asked, whatever became of the other
+                RuntimeClient.portUnread=scenario.equals("stop_port_unread");
+                RuntimeClient.unsaved=scenario.contains("unsaved");
+                RuntimeClient.unanswered=!scenario.endsWith("confirmed"); // the core is starting, or hangs
+                send(service,"panic",1); urgent.drain();
+                require(RuntimeClient.calls.subList(RuntimeClient.calls.size()-3,RuntimeClient.calls.size())
+                    .equals(Arrays.asList("panic:owner","port:owner","/api/command")),"not saved once and then asked once");
+                String told=RuntimeClient.unsaved ? "Stop was not confirmed." : "Stop saved.";
+                require(service.notifications.messages.stream().filter(m->m.startsWith("Stop ")).collect(java.util.stream.Collectors.toList())
+                    .stream().allMatch(m->m.startsWith(told)),"the wrong outcome was told");
+                require(service.notifications.messages.stream().anyMatch(m->m.startsWith("Stop "))==RuntimeClient.unanswered,
+                    "a stop the core confirmed needs no line, any other has one");
+                require(service.notifications.messages.stream().noneMatch(m->m.startsWith("Action failed")),
+                    "a Stop left the agent's own ongoing notification behind");
             } else if (scenario.equals("starting_pending")) {
                 RuntimeClient.startResult="starting"; RuntimeClient.healthFailure=true;
                 send(service,"start",1); work.drain();
@@ -242,6 +260,12 @@ def test_service_orders_owner_and_automatic_intents(lifecycle_java, scenario):
 @pytest.mark.parametrize("scenario", ["starting_pending", "health_failure", "control_failure",
                                     "panic_during_start_observation", "panic_unconfirmed"])
 def test_start_observation_is_distinct_from_action_failure(lifecycle_java, scenario):
+    lifecycle_java(scenario)
+
+
+@pytest.mark.parametrize("scenario", ["stop_confirmed", "stop_unanswered", "stop_port_unread", "stop_unsaved_confirmed",
+                                      "stop_unsaved_unanswered"])
+def test_a_stop_is_saved_before_the_core_is_asked_and_neither_needs_the_other(lifecycle_java, scenario):
     lifecycle_java(scenario)
 
 
