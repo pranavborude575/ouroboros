@@ -10,6 +10,10 @@ on:
         description: The commit whose gate runs, and whose tree it tests
         required: true
         type: string
+      machines:
+        description: JSON list of {beside, workers}
+        default: '[{"beside": 0, "workers": ""}, {"beside": 3, "workers": ""}, {"beside": 3, "workers": "8"}]'
+        type: string
 
 permissions:
   contents: read
@@ -20,11 +24,11 @@ concurrency:
 
 jobs:
   gate:
-    name: gate, ${{ matrix.beside }} GB of other programs
+    name: gate, ${{ matrix.beside }} GB of other programs, ${{ matrix.workers || 4 }} workers
     strategy:
       fail-fast: false
       matrix:
-        beside: [0, 3]
+        include: ${{ fromJSON(inputs.machines) }}
     runs-on: ubuntu-latest
     timeout-minutes: 355
     steps:
@@ -51,6 +55,7 @@ jobs:
         env:
           SHA: ${{ inputs.sha }}
           BESIDE: ${{ matrix.beside }}
+          OUROBOROS_PREFLIGHT_TEST_WORKERS: ${{ matrix.workers }}  # empty: one a core, as an install asks
         run: |
           free -m; nproc
           git clone -q --no-checkout . "$RUNNER_TEMP/install"
@@ -68,10 +73,12 @@ jobs:
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: w6-gate-${{ matrix.beside }}gb-${{ github.run_id }}
+          name: w6-gate-${{ matrix.beside }}gb-${{ matrix.workers || 4 }}w-${{ github.run_id }}
           path: |
             /tmp/w6-memory/
             /tmp/w6-evidence/
+            ${{ runner.temp }}/data/state/preflight_receipts/
+            ${{ runner.temp }}/data/logs/events.jsonl
             /tmp/w6-sampler.log
           retention-days: 14
           if-no-files-found: warn
