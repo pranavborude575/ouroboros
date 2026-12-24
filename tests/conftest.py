@@ -796,6 +796,9 @@ def _claim_fresh_basetemp(root: pathlib.Path) -> str:
 
 
 def pytest_sessionstart(session):  # noqa: ARG001
+    from tests._w6_memory import install  # throwaway (#6040), never merged
+
+    install(session.config)
     from ouroboros.test_parallelism import NESTED_WORKERS_ENV
 
     session.config._ouroboros_session = session
