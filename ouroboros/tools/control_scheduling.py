@@ -794,9 +794,7 @@ def _child_workspace(ctx, metadata, params):
 
     parent_workspace = capture_parent_workspace(ctx)
     unavailable = parent_workspace.get("availability") == "unavailable"
-    selected_folder, written = str(params.get("workspace_root") or "").strip(), _mapped_param_write_root(ctx, params)
-    if written and parent_workspace.get("root") and not Path(written).expanduser().is_absolute():
-        params["write_root"] = str(Path(parent_workspace["root"]) / written)  # read from the parent's folder, as workspace_root is
+    selected_folder = str(params.get("workspace_root") or "").strip()
     if own_body_copy and unavailable and not selected_folder:
         return "", workspace_mode, parent_workspace, (
             "⚠️ TOOL_ARG_ERROR (schedule_subagent): self_worktree needs an available parent folder "
