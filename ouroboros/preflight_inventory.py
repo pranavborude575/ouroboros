@@ -352,6 +352,9 @@ def collections(rows) -> list:
     return [found[0] if ids is None else ids for ids in found]
 
 
+IDS_DIFFER = "expected and executed test ids differ (missing or duplicate execution)"
+
+
 def read_inventory(temp_root, label):
     """Return the inventory and its error. Only damage to the inventory itself stays in the record.
 
@@ -386,7 +389,7 @@ def read_inventory(temp_root, label):
         if any(ids != expected for ids in collected):
             problem = "worker collections disagree"
         elif len(set(expected)) != len(expected) or Counter(executed) != Counter(expected):
-            problem = "expected and executed test ids differ (missing or duplicate execution)"
+            problem = IDS_DIFFER
         elif type(result["exitcode"]) is not int:
             problem = "test inventory has no terminal exit code"
         elif not collected:
