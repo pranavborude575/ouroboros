@@ -2385,6 +2385,34 @@ def test_the_probe_budget_leaves_the_rest_unattributed():
     assert "probe budget (2)" in verdicts[0]["why"]
 
 
+def test_a_search_cut_at_its_limit_leaves_what_it_found_and_seeks_a_hanging_test_last(tmp_path, monkeypatch):
+    """A hanging test took 300 s of a probe, and the step's limit then lost what 15 probes had told of 42 reds (#6252)."""
+    hangs, red, cut = "tests/t.py::test_hangs", "tests/t.py::test_red", []
+    (tmp_path / "classification.json").write_text(json.dumps({"failed": [{"id": n, "retry": "failed"} for n in (hangs, red)]}), encoding="utf-8")
+    _results(tmp_path / "retry", [*_whole(hangs, {**_row(hangs, "failed"), "duration_seconds": 299.8}), *_whole(red, _row(red, "failed"))])
+    probe, calls = _prober({hangs: "m6", red: "m3"})
+
+    class Limited:
+        def __init__(self, *_args, **_options):
+            self.records = []
+
+        def __call__(self, sha, ids):
+            if len(calls) == 6:  # a killed step runs nothing more: what counts is on disk by now
+                cut.append(json.loads((tmp_path / "attribution.json").read_text(encoding="utf-8")))
+                raise KeyboardInterrupt
+            self.records.append({"sha": sha, "dependencies_differ": False})
+            return probe(sha, ids)
+
+    monkeypatch.setattr(pmc, "Prober", Limited)
+    monkeypatch.setattr(pmc, "first_parent_chain", lambda *_: CHAIN)
+    with pytest.raises(KeyboardInterrupt):
+        pmc.main(["attribute", "--evidence-dir", str(tmp_path), "--base", "base", "--head", "m8", "--work-dir", str(tmp_path)])
+    assert calls == [(sha, [red]) for sha in ("base", "m4", "m2", "m3")] + [("base", [hangs]), ("m4", [hangs])]
+    assert [(row["id"], row.get("culprit"), row.get("why")) for row in cut[0]["verdicts"]] == [
+        (hangs, None, "the attribution did not finish; first bad after m4, at or before m8"), (red, "m3", None)]
+    assert len(cut[0]["probes"]) == 6
+
+
 def test_a_probe_that_could_not_run_attributes_nothing():
     probe, _ = _prober({"a": "m6"}, errors={"m4"})
     assert pmc.bisect(CHAIN, ["a"], probe)[0]["verdict"] == "unattributed"
