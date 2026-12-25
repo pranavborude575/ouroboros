@@ -2081,3 +2081,31 @@ def _isolate_in_process_worker_state(monkeypatch):
         lane.bind_worker_bus(None)
     if peer := sys.modules.get("ouroboros.peer_channel_queue"):
         peer.bind_worker_event_queue(None)
+
+
+# --- throwaway measurement (razzant/ouroboros#6252), never merged: count the files' own syncs, and open the stores without a flush when asked.
+_w6 = pathlib.Path(__file__).resolve().parents[2] / "w6-measure.json"  # beside the checkout: {"flush": "full" | "off", "counts": DIR}
+if _w6.is_file():
+    from ouroboros import store as _w6_store
+
+    _w6 = json.loads(_w6.read_text(encoding="utf-8"))
+    _w6_seen, _w6_fsync, _w6_execute = {"fsync": 0, "fsync_seconds": 0.0, "opened": 0}, os.fsync, _w6_store._StoreConnection.execute
+
+    def _w6_counted(fd):
+        began = time.perf_counter()
+        try:
+            return _w6_fsync(fd)
+        finally:
+            _w6_seen["fsync"] += 1
+            _w6_seen["fsync_seconds"] += time.perf_counter() - began
+
+    def _w6_opened(self, sql, *args):
+        if sql == "PRAGMA synchronous = FULL":
+            _w6_seen["opened"] += 1
+            sql = "PRAGMA synchronous = OFF" if _w6["flush"] == "off" else sql
+        return _w6_execute(self, sql, *args)
+
+    os.fsync, _w6_store._StoreConnection.execute = _w6_counted, _w6_opened
+
+    def pytest_runtest_logfinish(nodeid, location):  # noqa: ARG001 -- a worker may end without a last word
+        pathlib.Path(_w6["counts"], f"counts-{os.getpid()}.json").write_text(json.dumps(_w6_seen), encoding="utf-8")
