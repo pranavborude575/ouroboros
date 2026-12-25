@@ -213,6 +213,8 @@ jobs:
       # battery inside this limit. A Windows one does not when it is an older machine, so there a wide
       # selection is shared (`windows-part` below) and this step takes over the passes that came to their
       # end, runs the others itself, and with them all that is not shared: Node and the serial pass.
+      # On Windows a test that reaches its limit takes its worker and the rest of the pass with it, and on
+      # the slowest machine sound tests came within a minute of the usual 300 seconds: 900 there.
       - name: Run the affected tests (contract floor + affected modules and the complete Node lane)
         id: selected
         if: >-
@@ -221,9 +223,9 @@ jobs:
         timeout-minutes: 280
         continue-on-error: true
         env:
-          DEFER_FULL: ${{ runner.os == 'Windows' && '--defer-full' || '' }}
+          ON_WINDOWS: ${{ runner.os == 'Windows' && '--defer-full --test-seconds 900' || '' }}
           PARTS: ${{ runner.os == 'Windows' && needs.window.outputs.machines || '0' }}
-        run: python scripts/run_tests.py --selected --base "$BASE" --each-commit --keep-going $DEFER_FULL --parts "$PARTS" --parts-from "$RUNNER_TEMP/post-merge-parts" --evidence-dir "$RUNNER_TEMP/$EVIDENCE_NAME"
+        run: python scripts/run_tests.py --selected --base "$BASE" --each-commit --keep-going $ON_WINDOWS --parts "$PARTS" --parts-from "$RUNNER_TEMP/post-merge-parts" --evidence-dir "$RUNNER_TEMP/$EVIDENCE_NAME"
       - name: Run each red once more (FAILED or FLAKY)
         id: classify
         if: ${{ !cancelled() && steps.base.outcome == 'success' }}
@@ -332,7 +334,7 @@ jobs:
       - name: Run this machine's share of the parallel pass
         timeout-minutes: 280
         continue-on-error: true
-        run: python scripts/run_tests.py --selected --base "$BASE" --each-commit --keep-going --defer-full --part ${{ matrix.part }}/${{ strategy.job-total }} --evidence-dir "$RUNNER_TEMP/part"
+        run: python scripts/run_tests.py --selected --base "$BASE" --each-commit --keep-going --defer-full --test-seconds 900 --part ${{ matrix.part }}/${{ strategy.job-total }} --evidence-dir "$RUNNER_TEMP/part"
       # With the inventory of each pass (selection.json), by which the leg judges it as one of its own.
       - name: Hand the share to the Windows leg
         if: ${{ !cancelled() }}

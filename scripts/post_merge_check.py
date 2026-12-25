@@ -254,6 +254,13 @@ def _failure_phases(session: dict) -> dict[str, dict[str, str]]:
     return found
 
 
+def _seen_failing(directory: Path) -> dict[str, dict[str, str]]:
+    """What a pass saw fail or crash before it broke off; a test that was only running then has run again since."""
+    seen = {nodeid: {phase: why for phase, why in phases.items() if phase != "unfinished"}
+            for nodeid, phases in _failure_phases(read_session(directory)).items()}
+    return {nodeid: phases for nodeid, phases in seen.items() if phases}
+
+
 def candidates(session: dict) -> dict[str, str]:
     """The first red reason for each ID, for readers that do not compare retry phases."""
     return {nodeid: next(iter(phases.values())) for nodeid, phases in _failure_phases(session).items()}
@@ -776,12 +783,10 @@ def classify(evidence: Path, *, run=run_pytest, node=run_node_lane, lint=None, s
             calls[label] = count
         if not session["final"] and outcome in ("success", "failure"):
             record.setdefault("diagnostics_incomplete", []).append(label)
-    for folder, label in (selection.get("cut") or {}).items():  # what a pass saw on another machine before it broke off
-        session = read_session(evidence / folder)
-        shared |= _shared(session)
-        for nodeid, phases in _failure_phases(session).items():
+    for folder, label in (selection.get("cut") or {}).items():  # a pass that broke off on another machine and ran again here
+        for nodeid, phases in _seen_failing(evidence / folder).items():
             original_phases.setdefault(nodeid, set()).update(phases)
-            found.setdefault(nodeid, (label, ", ".join(phases.values()) + " on the machine that began the pass"))
+            found.setdefault(nodeid, (label, ", ".join(phases.values()) + " on the machine that began this pass"))
     if problem := selection.get("node_problem"):
         record["problems"].append(problem)
     elif selection.get("node") == "failure":
@@ -1067,8 +1072,8 @@ def same_run_verdicts(evidence: Path, ids, *, head: str, system: str, run_id: st
         broken = {node.split("::", 1)[0] for node in session["collection"]}
         spoiled.update(bad - expected, _shared(session), (node for node in wanted if node.split("::", 1)[0] in broken))
         reported |= names
-    for folder in (selection.get("cut") or ()) if isinstance(selection, dict) else ():  # red once in this run, on a machine whose part ran again
-        spoiled.update(_failure_phases(read_session(evidence / folder)))
+    for folder in (selection.get("cut") or ()) if isinstance(selection, dict) else ():  # red once in this run, though the pass ran again
+        spoiled.update(_seen_failing(evidence / folder))
     settled = {node: "passed" if node in passed else "xfailed" for node in sorted(wanted & (passed ^ xfailed) - spoiled)
                if node not in xfailed or ({"parallel", "serial", *outcome_by_pass} <= covered.keys() and seen_in_passes[node] == 1
                    and not any(_inside(node, scope) for skips in covered.values() for scope in skips))}

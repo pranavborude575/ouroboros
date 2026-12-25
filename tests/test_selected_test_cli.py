@@ -621,10 +621,10 @@ def _machine(cli, monkeypatch, evidence, options, *, red=(), dead="", cut=""):
                 *({"event": "report", "when": "teardown", "nodeid": node, "outcome": "passed"} for node in raw[:len(done)]),
                 *([] if stopped else [{"event": "finish", "exitcode": code}])]
         (evidence / f"inventory-{label}.jsonl").write_text("\n".join(map(json.dumps, rows)) + "\n", encoding="utf-8")
-        if broken:
+        if broken and not stopped:
             reports.append(_row(broken, "failed", phase="crash"))
         (evidence / label).mkdir(exist_ok=True)
-        journal = [{"event": "session", "session": label}, *({"event": "start", "nodeid": node} for node in {row["nodeid"]: 0 for row in reports}),
+        journal = [{"event": "session", "session": label}, *({"event": "start", "nodeid": node} for node in (*done, *filter(None, [broken]))),
                    *({"event": "report", **row} for row in reports), *({"event": "finish", "nodeid": node} for node in done)]
         (evidence / label / "events.jsonl").write_text("\n".join(map(json.dumps, journal)) + "\n", encoding="utf-8")
         if stopped:
@@ -676,11 +676,11 @@ def test_machines_share_the_xdist_pass_and_the_leg_runs_what_none_of_them_finish
     retried = lambda ids, directory: _identified(directory, [r for node in ids for r in _whole(node)], selected=ids)  # noqa: E731
     record = pmc.classify(leg, run=retried, node=lambda: 0)
     assert record["problems"] == [] and record["selection_executed"]
-    crashed = ["tests/test_c.py::test_it", "tests/test_g.py::test_it"]  # each took a worker with it: no second run excuses that
-    assert [(red["id"], red["retry"]) for red in record["failed"]] == [(node, "passed") for node in crashed]
-    assert [red["id"] for red in record["flaky"]] == ["tests/test_e.py::test_it"]
+    assert [(red["id"], red["why"], red["retry"]) for red in record["failed"]] == [  # no second run excuses a worker's crash
+        ("tests/test_c.py::test_it", "its worker crashed on the machine that began this pass", "passed")]
+    assert [red["id"] for red in record["flaky"]] == ["tests/test_e.py::test_it"]  # and not the one that ran when its machine stopped
     settled = pmc.same_run_verdicts(leg, [f"{path}::test_it" for path in files], head=HEAD, system="windows", run_id="77", attempt="1")
-    assert settled == {f"{path}::test_it": "kept" if path[-4] in "ceg" else "passed" for path in files}
+    assert settled == {f"{path}::test_it": "kept" if path[-4] in "ce" else "passed" for path in files}
     (leg / "base.json").write_text(json.dumps({"base": "base", "head": HEAD}), encoding="utf-8")
     (leg / "classification.json").write_text(json.dumps(record), encoding="utf-8")
     text = pmc.render_summary(leg, system="windows", debt=[])[0]

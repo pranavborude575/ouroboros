@@ -80,8 +80,9 @@ def test_the_windows_leg_is_set_up_as_ci_yml_sets_up_the_same_tests_on_windows()
     selected = STEPS["selected"]
     assert "steps.select_posix_tools.outcome == 'success'" in selected["if"] and "steps.setup_node.outcome" in selected["if"]
     # A full escalation on Windows is deferred to the release matrix, which ci.yml runs in eight shards.
-    assert selected["env"]["DEFER_FULL"] == "${{ runner.os == 'Windows' && '--defer-full' || '' }}"
-    assert "--keep-going $DEFER_FULL " in selected["run"]
+    # A test that reaches its limit there ends the pass, so a slow machine gets three times the usual one.
+    assert selected["env"]["ON_WINDOWS"] == "${{ runner.os == 'Windows' && '--defer-full --test-seconds 900' || '' }}"
+    assert "--keep-going $ON_WINDOWS " in selected["run"]
 
 
 def test_merges_coalesce_behind_a_running_check_that_is_never_cancelled():
@@ -157,7 +158,7 @@ def test_the_window_job_starts_the_check_on_the_runners_bare_interpreter(tmp_pat
             "main.__globals__['REPO'] = pathlib.Path(sys.argv[2]); sys.exit(main(sys.argv[3:]))")
     for command, said in (([str(ROOT / "scripts/post_merge_check.py"), "base", "--help"], "--evidence-dir"),
                           (["-c", plan, str(ROOT / "scripts/run_tests.py"), str(repo), *WINDOW["steps"][-1]["run"].replace(
-                              '"$BASE"', "HEAD").split()[2:]], f"=== {len(FLOOR_TESTS) + 1} modules, 0.0 MB: one machine is enough")):
+                              '"$BASE"', "HEAD").split()[2:]], f"=== {len(FLOOR_TESTS) + 1} modules, 0.0 MB of tests: one machine is enough")):
         done = subprocess.run([sys.executable, "-I", "-S", *command], cwd=ROOT, capture_output=True, text=True,
                               encoding="utf-8", timeout=120)
         assert done.returncode == 0 and said in done.stdout, done.stdout + done.stderr
@@ -256,13 +257,13 @@ def test_the_machines_that_share_a_wide_window_decide_nothing_and_look_like_no_l
     # The plan, the parts and the leg ask for one selection.
     options = '--selected --base "$BASE" --each-commit '
     assert WINDOW["steps"][-1]["run"] == f"python3 scripts/run_tests.py {options}--defer-full --plan"
-    assert work["run"] == (f"python scripts/run_tests.py {options}--defer-full --part ${{{{ matrix.part }}}}/${{{{ strategy.job-total }}}} "
-                           '--evidence-dir "$RUNNER_TEMP/part"')
+    assert work["run"] == (f"python scripts/run_tests.py {options}--keep-going --defer-full --test-seconds 900 --part "
+                           '${{ matrix.part }}/${{ strategy.job-total }} --evidence-dir "$RUNNER_TEMP/part"')
     selected = STEPS["selected"]
     assert f"python scripts/run_tests.py {options}" in selected["run"]
     assert '--parts "$PARTS" --parts-from "$RUNNER_TEMP/post-merge-parts"' in selected["run"]
     assert selected["env"]["PARTS"] == "${{ runner.os == 'Windows' && needs.window.outputs.machines || '0' }}"
-    # What a part leaves reaches the leg from every attempt of this run and no other run; a failed download leaves the leg the work.
+    # What a machine leaves reaches the leg from every attempt of this run and no other run; a failed download leaves the leg the work.
     fetch = STEPS["actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093"]
     assert upload["if"] == "${{ !cancelled() }}" and upload["with"]["name"] == (
         "post-merge-part-${{ matrix.part }}-${{ github.run_id }}-${{ github.run_attempt }}")

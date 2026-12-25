@@ -369,17 +369,21 @@ def _select(args):
 def _plan(args) -> int:
     """``--plan``: the machines that share this selection's xdist pass beside the one that answers for it, as the numbers of
     a workflow's matrix: one for each ``MACHINE_BYTES`` of its modules begun, none where one machine is enough."""
+    summary = os.environ.pop("GITHUB_STEP_SUMMARY", "")  # what is deferred, the run that answers for the selection says once
     selection = _select(args)
     if args.defer_full and selection.tier == "full":
         selection = _defer_full(selection)
     size = sum((REPO / path).stat().st_size for path in selection.files)
     count = -(-size // MACHINE_BYTES)
     numbers = list(range(1, count + 1)) if count > 1 else []
-    print(f"=== {len(selection.files)} modules, {size / 1e6:.1f} MB: "
-          + (f"{count} machines share them" if numbers else "one machine is enough"), flush=True)
-    if destination := os.environ.get("GITHUB_OUTPUT"):
-        with open(destination, "a", encoding="utf-8") as stream:
-            stream.write(f"parts={json.dumps(numbers)}\nmachines={len(numbers)}\n")
+    said = (f"{len(selection.files)} modules, {size / 1e6:.1f} MB of tests: "
+            + (f"{count} machines share the parallel pass" if numbers else "one machine is enough"))
+    print(f"=== {said}", flush=True)
+    for destination, text in ((os.environ.get("GITHUB_OUTPUT"), f"parts={json.dumps(numbers)}\nmachines={len(numbers)}\n"),
+                              (summary, said + "\n")):
+        if destination:
+            with open(destination, "a", encoding="utf-8") as stream:
+                stream.write(text)
     return 0
 
 
@@ -503,6 +507,8 @@ def _selected(args, evidence) -> int:
                 break  # a red ends the run before its next pass
             command = [sys.executable, "-m", "pytest", *launch_args(spec.args),
                        "--ci-evidence-dir", str(root / spec.label)]
+            if args.test_seconds:
+                command.append(f"--timeout={args.test_seconds}")  # the last one given is pytest-timeout's
             if probe in command:
                 command = lambda admitted, command=command: record_admission(root, admitted) or command  # noqa: E731
             code = _run(spec.label, command, REPO, *carried)
@@ -788,6 +794,8 @@ def main(argv: list[str] | None = None, *, caller_dir: pathlib.Path | None = Non
     parser.add_argument("--each-commit", action="store_true",
                         help="with --selected: also select what each first-parent commit since --base changed, "
                              "which their net diff hides once a later commit reverts it (the post-merge window)")
+    parser.add_argument("--test-seconds", type=int, default=0, metavar="N",
+                        help="with --selected: how long one test may take, where a slow machine is no hang (default: the pass's own bound)")
     parser.add_argument("--plan", action="store_true",
                         help="with --selected: run nothing, name the machines that share the xdist pass (`parts` of GITHUB_OUTPUT)")
     parser.add_argument("--part", type=_share, metavar="K/N",
@@ -818,9 +826,9 @@ def main(argv: list[str] | None = None, *, caller_dir: pathlib.Path | None = Non
         print(f"{REPO} is not an Ouroboros checkout (no tests/conftest.py)", file=sys.stderr)
         return 2
     point_at_durations()
-    shared = args.plan or args.part or args.parts or args.parts_from
+    only_selected = args.plan or args.part or args.parts or args.parts_from or args.test_seconds
     if args.whose:
-        if args.selected or args.node or args.lane_pass or args.each_commit or shared or any(arg.startswith("-") for arg in pytest_args):
+        if args.selected or args.node or args.lane_pass or args.each_commit or only_selected or any(arg.startswith("-") for arg in pytest_args):
             parser.error("--whose takes --base, --screens, --defer-full, widening and test modules")
         return _whose(args, evidence, [pathlib.PurePath(arg).as_posix() for arg in pytest_args])
     if args.screens:
@@ -828,8 +836,8 @@ def main(argv: list[str] | None = None, *, caller_dir: pathlib.Path | None = Non
     if not args.selected and (args.base or args.extra_test or args.full_tests or args.test_reason or args.defer_full
                               or args.keep_going or args.each_commit):
         parser.error("--base, --defer-full, --keep-going, --each-commit and widening options require --selected or --whose")
-    if shared and not args.selected:
-        parser.error("--plan, --part, --parts and --parts-from require --selected")
+    if only_selected and not args.selected:
+        parser.error("--plan, --part, --parts, --parts-from and --test-seconds require --selected")
     if bool(args.plan) + bool(args.part) + bool(args.parts or args.parts_from) > 1:
         parser.error("--plan, --part and --parts are three different runs")
     if args.node:
@@ -839,8 +847,8 @@ def main(argv: list[str] | None = None, *, caller_dir: pathlib.Path | None = Non
     if args.selected:
         if pytest_args or args.lane_pass:
             parser.error("--selected cannot be combined with --lane-pass or arbitrary pytest arguments")
-        if args.plan or args.part:
-            os.environ.pop("GITHUB_STEP_SUMMARY", None)  # the run that answers for the selection says what it deferred, once
+        if args.part:
+            os.environ.pop("GITHUB_STEP_SUMMARY", None)  # as in _plan
         return _plan(args) if args.plan else _selected(args, evidence)
     if args.lane_pass:
         pytest_args = _lane_target_args(parser, pytest_args, caller_dir or pathlib.Path.cwd())
