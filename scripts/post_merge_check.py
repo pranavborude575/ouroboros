@@ -1089,11 +1089,13 @@ def same_run_verdicts(evidence: Path, ids, *, head: str, system: str, run_id: st
             continue
         names = {row["nodeid"] for row in session["rows"]}
         seen_in_passes.update(wanted & names)
+        if went_on := "went_on" in inventory and not unfinished(evidence, label):
+            session = {**session, "running": [], "unfinished_starts": 0}  # what ran beside the crash ran again in its next round
         whole, bad = _ran_whole(session)
         # Inventory validates counts and exit; only the public reports identify the tests after redaction.
         expected = set()
         if (run_id and attempt and inventory.get("session") and not session["unfinished_starts"]
-                and not _selected_pass(outcome, inventory, session, candidates(session))[1]):
+                and (went_on or not _selected_pass(outcome, inventory, session, candidates(session))[1])):
             covered[label] = session["collection_skips"]
             expected = _exact_xfails(session) if wanted & bad else set()
         passed |= whole if label in covered or _tells_tests_apart(session) else set()

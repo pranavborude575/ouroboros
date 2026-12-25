@@ -726,7 +726,7 @@ def test_machines_share_the_xdist_pass_and_the_leg_runs_what_none_of_them_finish
 def test_a_pass_goes_on_without_the_tests_that_took_their_workers_with_them(tmp_path, monkeypatch):
     """One hanging test ended a Windows pass that still owed 21,747 others, which no check of that range then ran (#6252)."""
     from scripts import post_merge_check as pmc
-    from tests.test_post_merge_check import _identified, _row, _whole
+    from tests.test_post_merge_check import HEAD, _identified, _row, _whole
 
     files, asked = [f"tests/test_{name}.py" for name in "abcdefghijkl"], []
     cli = _cli_over(monkeypatch, *files)
@@ -737,28 +737,33 @@ def test_a_pass_goes_on_without_the_tests_that_took_their_workers_with_them(tmp_
         assert code == 1 and started[:2] == ["parallel", "serial"]
         record = pmc.classify(tmp_path / name, run=lambda ids, directory: asked.append(ids) or _identified(
             directory, [row for node in ids for row in _whole(node, _row(node, "failed"))], selected=ids), node=lambda: 0)
-        return started[2:], row["outcomes"], record
+        settled = pmc.same_run_verdicts(tmp_path / name, [f"{path}::test_it" for path in files[1:]], head=HEAD, system="windows",
+                                        run_id="77", attempt="1")
+        return started[2:], row["outcomes"], record, "".join(node[11] for node, answer in settled.items() if answer == "passed")
 
     # Reds on both sides of them were seen whole, so a repeat confirms each for the bisection.
-    further, outcomes, record = check("two", "cf")
+    further, outcomes, record, settled = check("two", "cf")
     assert further == ["parallel-round-2", "parallel-round-3"] and outcomes["parallel-round-3"] == "failure"
     assert record["problems"] == [] and record["selection_executed"] and record["selection"]["calls"] == {
         "parallel": 2, "serial": 1, "parallel-round-2": 3, "parallel-round-3": 6}
     assert {red["id"][11]: (red["why"], red["retry"]) for red in record["failed"]} == {
         **dict.fromkeys("bh", ("failed in call", "failed")), **dict.fromkeys("cf", ("its worker crashed", "not run, as it ends its process"))}
     assert asked == [["tests/test_b.py::test_it", "tests/test_h.py::test_it"]]  # one that ends its worker would end this process too
+    assert settled == "degijkl"  # a test that passed in any round closes its issue row: no later check may run it again
     # Nothing is left behind the last test, and nothing runs then.
-    further, _outcomes, record = check("last", "l")
+    further, _outcomes, record, settled = check("last", "l")
+    assert settled == "cdefgijk"
     assert further == [] and record["selection_executed"]
     # Each test it left is accounted for: one that the next round does not find was never run.
-    further, _outcomes, record = check("gone", "c", gone="tests/test_g.py")
+    further, _outcomes, record, settled = check("gone", "c", gone="tests/test_g.py")
+    assert settled == "efijkl"  # then the one that ran beside the crash is not accounted for either
     assert further == ["parallel-round-2"] and not record["selection_executed"]
     assert record["not_run"] == {"parallel": ["tests/test_g.py::test_it[made-at-collection]"]}
     # A worker that died between two tests took none with it: xdist names the next one, which never began.
-    further, _outcomes, record = check("idle", "c", began=False)
+    further, _outcomes, record, _settled = check("idle", "c", began=False)
     assert further == [] and not record["selection_executed"]
     # Three times at most: a hanging test costs a quarter of an hour, and the step has its limit.
-    further, _outcomes, record = check("many", "cdefg")
+    further, _outcomes, record, _settled = check("many", "cdefg")
     assert further == ["parallel-round-2", "parallel-round-3", "parallel-round-4"] and not record["selection_executed"]
 
 
