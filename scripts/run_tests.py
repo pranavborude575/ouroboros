@@ -71,8 +71,8 @@ SESSION_UNAVAILABLE = "evidence-session-unavailable"
 # less than two thirds of the step's 280 minutes. It runs its share in so many passes: one that a dead worker breaks off costs
 # the machine that answers for them all a part of a share, and a further pass costs the slowest machine two or three minutes.
 MACHINE_BYTES, MACHINE_PASSES = 25_000_000, 4
-# How many times an xdist pass goes on after a test took its worker with it (``_goes_on``). A hanging test costs a quarter of an
-# hour and what it left some minutes, so beside its share the slowest machine has time for three.
+# How many times an xdist pass goes on after a test took its worker with it (``_goes_on``). Each costs a quarter of an hour for a
+# test that hangs and some minutes for what it left, and beside its share the slowest machine has about an hour.
 FURTHER_ROUNDS = 3
 
 
@@ -410,7 +410,6 @@ def _goes_on(spec, code, inventory, root):
     any other end, whose tests stay unmeasured. ``inventory`` then names that pass in the place of its problem (``went_on``,
     empty where no test was left), and the post-merge check adds the two up."""
     from ouroboros.preflight_inventory import IDS_DIFFER, failed_reports, repeat_pass
-    from ouroboros.test_evidence import TEST_DURATIONS_ENV
 
     killers = failed_reports({"": inventory})["worker_lost"]
     if not (spec.parallel and killers and code == inventory["exitcode"] == 1 and inventory.get("problem") == IDS_DIFFER):
@@ -425,7 +424,6 @@ def _goes_on(spec, code, inventory, root):
         return None
     print(f"=== {spec.label}: a test took its worker with it; the {len(left)} test(s) it left run in {inventory['went_on']}, "
           "after the other passes", flush=True)
-    os.environ.pop(TEST_DURATIONS_ENV, None)  # a file run in two sessions has no whole time to be a weight
     return repeat_pass(spec, left, inventory["went_on"], alone=False, temp_root=root, inventory_dir=root)
 
 
@@ -454,7 +452,8 @@ def _taken_over(source, machines, root, held, record) -> set:
                 folder = f"cut/{path.parent.name}/{name}" if why else name
                 if (left := path.parent / name).is_dir():
                     shutil.copytree(left, root / folder, dirs_exist_ok=True)
-                    record["cut"].update({folder: label} if why else {})
+                    if why:
+                        record["cut"][folder] = label
                 if not why:
                     record["outcomes"][name], record["inventory"][name] = passes[name], theirs["inventory"][name]
     record["shared"], record["machines"] = shared, machines

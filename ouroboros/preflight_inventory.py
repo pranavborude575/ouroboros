@@ -372,7 +372,8 @@ def read_inventory(temp_root, label):
                   "exitcode": rows[-1].get("exitcode") if rows and rows[-1]["event"] == "finish" else None}
         if failures:
             result["failed_phases"] = [r["when"] for r in failures]
-        if cut := sorted({r["nodeid"] for r in rows if r["event"] == "running"} - set(result["executed"]) - set(result["failed"])):
+        began = {r["nodeid"] for r in rows if r["event"] == "running"}
+        if cut := sorted(began - set(result["executed"]) - set(result["failed"])):
             result["in_flight"] = cut  # started, with no end on record: what a stopped session was running
         if sessions := [row["session"] for row in rows if row["event"] == "evidence_session"]:
             if len(sessions) != 1 or not isinstance(sessions[0], str) or not sessions[0]:
@@ -388,6 +389,8 @@ def read_inventory(temp_root, label):
         problem = ""
         if any(ids != expected for ids in collected):
             problem = "worker collections disagree"
+        elif {r["nodeid"] for r in failures if r["when"] == CRASH_PHASE} - began:
+            problem = "a worker died before the test that xdist names for it began"  # the next one it had to run
         elif len(set(expected)) != len(expected) or Counter(executed) != Counter(expected):
             problem = IDS_DIFFER
         elif type(result["exitcode"]) is not int:

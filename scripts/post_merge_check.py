@@ -691,8 +691,8 @@ def _handed_on(inventories, inventory) -> tuple[list, list]:
 
 
 def _selected_pass(outcome, inventory, session, red, killers=(), left=()) -> tuple[int, str]:
-    """How many calls a pass of the selected run made, and why it measured nothing. Each test it collected ended in it, took
-    its worker with it (`killers`) or was collected by the round it went on in (`left`)."""
+    """How many calls a pass of the selected run made, one that never came back included, and why it measured nothing. Each
+    test it collected ended in it, took its worker with it (`killers`) or was collected by the round it went on in (`left`)."""
     if problem := inventory.get("problem"):
         return 0, f"inventory: {problem}"
     if outcome == "skipped":
@@ -731,7 +731,8 @@ def _selected_pass(outcome, inventory, session, red, killers=(), left=()) -> tup
         calls = 0  # The collector and process finished, and no test owed a phase report.
     if calls is None:
         return 0, "is missing selected test reports or its collected count disagrees with the inventory"
-    if expected and not calls and not killers:
+    calls += len(killers)
+    if expected and not calls:
         if all(row["outcome"] == "skipped" for row in session["rows"] if row["phase"] == "setup" and not row.get("is_subtest")):
             return 0, f"skipped all {len(expected)} collected test(s) in setup before their call"
         return 0, "collected tests but none reached the call phase"
@@ -840,7 +841,7 @@ def classify(evidence: Path, *, run=run_pytest, node=run_node_lane, lint=None, s
     checkpoint({**record, "complete": False, "flaky": [], "failed": [
         {"id": nodeid, "pass": label, "why": why, "retry": "not run"} for nodeid, (label, why) in sorted(found.items())]})
     # A test that took its worker with it would take the retry's one process too, and with it the answer for every other red.
-    status = dict.fromkeys((nodeid for nodeid in found if "crash" in original_phases.get(nodeid, ())), "not run")
+    status = dict.fromkeys((nodeid for nodeid in found if "crash" in original_phases.get(nodeid, ())), "not run, as it ends its process")
     ids = sorted(nodeid for nodeid in found if nodeid not in status and nodeid != NODE_LANE and not nodeid.startswith((LINT_PREFIX, SIZE_PREFIX)))
     if ids:
         directory = evidence / "retry"

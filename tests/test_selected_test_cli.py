@@ -609,11 +609,12 @@ def test_only_failed_tests_let_the_other_parts_of_a_pass_run(tmp_path, monkeypat
                         "serial": "skipped"}
 
 
-def _machine(cli, monkeypatch, evidence, options, *, red=(), dead=(), cut="", gone=""):
+def _machine(cli, monkeypatch, evidence, options, *, red=(), dead=(), cut="", gone="", began=True):
     """One machine's selected run, whose passes only leave the records real ones would: its exit, the passes it started and its
     selection.json. ``dead``: the modules whose test takes its worker with it, which ends that pass while the next test runs
-    beside it; ``cut``: the one that is running when the machine itself stops; ``gone``: the one a further round does not find.
-    The only test of ``test_a`` belongs to the serial pass."""
+    beside it (not ``began``: the worker dies before that test, which xdist then names all the same); ``cut``: the one that is
+    running when the machine itself stops; ``gone``: the one a further round does not find. The only test of ``test_a`` belongs
+    to the serial pass."""
     from ouroboros.test_parallelism import Admission, HostRuns
     from tests.test_post_merge_check import _identified, _row, _whole
 
@@ -632,6 +633,7 @@ def _machine(cli, monkeypatch, evidence, options, *, red=(), dead=(), cut="", go
         raw = [node + "[made-at-collection]" for node in tests]
         stopped = bool(broken) and broken.startswith(cut or "-")
         rows = [{"event": "start"}, {"event": "evidence_session", "session": label}, {"event": "collection", "ids": raw},
+                *({"event": "running", "nodeid": node} for node in (*raw[:len(done)], *raw[len(done) + (not began):len(done) + 2 * bool(broken)])),
                 *({"event": "report", "when": "teardown", "nodeid": node, "outcome": "passed"} for node in raw[:len(done)]),
                 *([] if not broken or stopped else [{"event": "report", "when": "???", "nodeid": raw[len(done)], "outcome": "failed"}]),
                 *([] if stopped else [{"event": "finish", "exitcode": code}])]
@@ -693,7 +695,7 @@ def test_machines_share_the_xdist_pass_and_the_leg_runs_what_none_of_them_finish
     record = pmc.classify(leg, run=retried, node=lambda: 0)
     assert record["problems"] == [] and record["selection_executed"]
     assert [(red["id"], red["why"], red["retry"]) for red in record["failed"]] == [  # no second run excuses a worker's crash
-        ("tests/test_c.py::test_it", "its worker crashed on the machine that began this pass", "not run")]
+        ("tests/test_c.py::test_it", "its worker crashed on the machine that began this pass", "not run, as it ends its process")]
     assert [red["id"][11] for red in record["flaky"]] == ["d", "e"]  # and none that only ran when its machine stopped
     wanted = [f"{path}::test_it" for path in files[1:]]
     settled = pmc.same_run_verdicts(leg, wanted, head=HEAD, system="windows", run_id="77", attempt="1")
@@ -741,16 +743,20 @@ def test_a_pass_goes_on_without_the_tests_that_took_their_workers_with_them(tmp_
     further, outcomes, record = check("two", "cf")
     assert further == ["parallel-round-2", "parallel-round-3"] and outcomes["parallel-round-3"] == "failure"
     assert record["problems"] == [] and record["selection_executed"] and record["selection"]["calls"] == {
-        "parallel": 1, "serial": 1, "parallel-round-2": 2, "parallel-round-3": 6}
+        "parallel": 2, "serial": 1, "parallel-round-2": 3, "parallel-round-3": 6}
     assert {red["id"][11]: (red["why"], red["retry"]) for red in record["failed"]} == {
-        **dict.fromkeys("bh", ("failed in call", "failed")), **dict.fromkeys("cf", ("its worker crashed", "not run"))}
+        **dict.fromkeys("bh", ("failed in call", "failed")), **dict.fromkeys("cf", ("its worker crashed", "not run, as it ends its process"))}
     assert asked == [["tests/test_b.py::test_it", "tests/test_h.py::test_it"]]  # one that ends its worker would end this process too
     # Nothing is left behind the last test, and nothing runs then.
-    assert check("last", "l")[0] == [] and check("last", "l")[2]["selection_executed"]
+    further, _outcomes, record = check("last", "l")
+    assert further == [] and record["selection_executed"]
     # Each test it left is accounted for: one that the next round does not find was never run.
     further, _outcomes, record = check("gone", "c", gone="tests/test_g.py")
     assert further == ["parallel-round-2"] and not record["selection_executed"]
     assert record["not_run"] == {"parallel": ["tests/test_g.py::test_it[made-at-collection]"]}
+    # A worker that died between two tests took none with it: xdist names the next one, which never began.
+    further, _outcomes, record = check("idle", "c", began=False)
+    assert further == [] and not record["selection_executed"]
     # Three times at most: a hanging test costs a quarter of an hour, and the step has its limit.
     further, _outcomes, record = check("many", "cdefg")
     assert further == ["parallel-round-2", "parallel-round-3", "parallel-round-4"] and not record["selection_executed"]
