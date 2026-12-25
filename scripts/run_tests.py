@@ -70,7 +70,7 @@ SESSION_UNAVAILABLE = "evidence-session-unavailable"
 # The test source one machine of post-merge.yml takes on (``--plan``). The slowest hosted Windows machine seen needs six to
 # seven minutes a megabyte (AMD family 25, four workers, 24 December 2026; the newest needs under two), so a share takes it
 # three of the step's 280 minutes in five and leaves room for a share the machine that answers for them all has to repeat.
-MACHINE_BYTES = 25_000_000
+MACHINE_BYTES = 500_000
 
 
 def _cpu_default() -> int:
