@@ -195,7 +195,7 @@ jobs:
           REPO: ${{ github.repository }}
           OWNER: ${{ github.repository_owner }}
         run: python scripts/post_merge_check.py growth --evidence-dir "$RUNNER_TEMP/$EVIDENCE_NAME" --base "$BASE" --head "$GITHUB_SHA"
-      - name: Fetch the parts that other Windows machines ran
+      - name: Fetch what other Windows machines ran
         if: ${{ !cancelled() && runner.os == 'Windows' && needs.window.outputs.parts != '[]' }}
         timeout-minutes: 10
         continue-on-error: true
@@ -211,8 +211,8 @@ jobs:
       # it holds only widens what it selects, so a step that cannot finish the widest selection would
       # hold that base for every later check (#4863, #6252). One Linux runner finishes the whole default
       # battery inside this limit. A Windows one does not when it is an older machine, so there a wide
-      # selection is divided (`windows-part` below) and this step takes over the parts that ran to
-      # their end, does the others itself, and with them all that is not divided: Node, the serial pass.
+      # selection is shared (`windows-part` below) and this step takes over the passes that came to their
+      # end, runs the others itself, and with them all that is not shared: Node and the serial pass.
       - name: Run the affected tests (contract floor + affected modules and the complete Node lane)
         id: selected
         if: >-
@@ -303,8 +303,8 @@ jobs:
         run: echo "Measured $BASE..$GITHUB_SHA on $RUNNER_OS from the confirmed base."
 
   # One Windows machine does not always finish a wide selection: the hosted ones differ almost fourfold in speed (#6252).
-  # Then each of these runs one part of its parallel pass, and no more. None of them decides anything: a red, a cut or a
-  # lost part leaves the run's conclusion, which every install's update letter reads, to the leg that waits for them.
+  # Then each of these runs its share of the parallel pass, in a few short passes, and no more. None of them decides
+  # anything: a red, a cut or a lost one leaves the run's conclusion, which every install's update letter reads, to the leg.
   windows-part:
     needs: window
     if: github.repository == 'razzant/ouroboros' && github.ref == 'refs/heads/ouroboros' && needs.window.outputs.parts != '[]'
@@ -329,12 +329,12 @@ jobs:
       - *setup_node
       - *posix_tools
       - *select_posix_tools
-      - name: Run this part of the parallel pass
+      - name: Run this machine's share of the parallel pass
         timeout-minutes: 280
         continue-on-error: true
-        run: python scripts/run_tests.py --selected --base "$BASE" --each-commit --defer-full --part ${{ matrix.part }}/${{ strategy.job-total }} --evidence-dir "$RUNNER_TEMP/part"
-      # With the pass's whole inventory (selection.json), by which the leg judges it as a pass of its own.
-      - name: Hand the part to the Windows leg
+        run: python scripts/run_tests.py --selected --base "$BASE" --each-commit --keep-going --defer-full --part ${{ matrix.part }}/${{ strategy.job-total }} --evidence-dir "$RUNNER_TEMP/part"
+      # With the inventory of each pass (selection.json), by which the leg judges it as one of its own.
+      - name: Hand the share to the Windows leg
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

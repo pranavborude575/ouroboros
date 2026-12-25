@@ -745,7 +745,7 @@ def classify(evidence: Path, *, run=run_pytest, node=run_node_lane, lint=None, s
         return record
     record["base"] = selection.get("base")
     record["selection"] = {key: selection.get(key) for key in ("tier", "file_count", "available", "node", "outcome", "outcomes",
-                                                               "deferred_full", "node_tests", "parts")}  # None: the whole lane
+                                                               "deferred_full", "node_tests", "shared", "machines")}  # None: the whole lane
     outcomes_by_lane = selection["outcomes"] if isinstance(selection.get("outcomes"), dict) else {}
     inventories = selection["inventory"] if isinstance(selection.get("inventory"), dict) else {}
     found = {}  # id -> (pass, why)
@@ -776,12 +776,12 @@ def classify(evidence: Path, *, run=run_pytest, node=run_node_lane, lint=None, s
             calls[label] = count
         if not session["final"] and outcome in ("success", "failure"):
             record.setdefault("diagnostics_incomplete", []).append(label)
-    for folder, label in (selection.get("cut") or {}).items():  # what a part saw on its own machine before it ended early
+    for folder, label in (selection.get("cut") or {}).items():  # what a pass saw on another machine before it broke off
         session = read_session(evidence / folder)
         shared |= _shared(session)
         for nodeid, phases in _failure_phases(session).items():
             original_phases.setdefault(nodeid, set()).update(phases)
-            found.setdefault(nodeid, (label, ", ".join(phases.values()) + " on the machine that began the part"))
+            found.setdefault(nodeid, (label, ", ".join(phases.values()) + " on the machine that began the pass"))
     if problem := selection.get("node_problem"):
         record["problems"].append(problem)
     elif selection.get("node") == "failure":
@@ -1286,9 +1286,10 @@ def render_summary(evidence: Path, merged=(), web: str = "", system: str = "linu
                  + (" A full escalation was deferred to the release matrix: this leg ran the contract floor and what the "
                     "other changes select."
                     if selection.get("deferred_full") else ""))
-    if parts := selection.get("parts"):
-        lines.append(f"The parallel pass was divided between {len(parts)} machines"
-                     + "".join(f"; {label} ran here ({_cell(why)})" for label, why in parts.items() if why) + ".")
+    if shared := selection.get("shared"):
+        here = [f"{label} ({_cell(why)})" for label, why in shared.items() if why]
+        lines.append(f"The parallel pass was shared by {selection.get('machines')} machines in {len(shared)} parts; "
+                     + (f"this one ran {', '.join(here)}." if here else "they finished every one."))
     if calls := selection.get("calls"):
         lines.append("Pytest calls: " + ", ".join(f"{label} {count}" if count else f"{label} empty"
                                                  for label, count in calls.items()) + ".")

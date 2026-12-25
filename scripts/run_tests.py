@@ -6,7 +6,7 @@
     python scripts/run_tests.py --selected --keep-going ...  the same, but a red lane does not skip the next
     python scripts/run_tests.py --selected --each-commit ...  also what each first-parent commit since --base changed
     python scripts/run_tests.py --selected --plan ...  the machines that share its xdist pass; --part K/N runs one share of
-                                                 it, --parts N --parts-from DIR takes over the finished ones and does the rest
+                                                 it, --parts N --parts-from DIR takes over what they finished and does the rest
     python scripts/run_tests.py --whose --base B [TESTS]  a change's affected tests (or the named ones); each red runs again
                                                  alone, then on B, and the last lines say what the change broke and what
                                                  was red before it (--screens: the browser tests it touches)
@@ -69,8 +69,9 @@ _INTERRUPT_EXPORT_SEC, _INTERRUPT_TERM_SEC = 7, 2  # busy xdist workers already 
 SESSION_UNAVAILABLE = "evidence-session-unavailable"
 # The test source one machine of post-merge.yml takes on (``--plan``). The slowest hosted Windows machine seen needs six to
 # seven minutes a megabyte (AMD family 25, four workers, 24 December 2026; the newest needs under two), so a share takes it
-# three of the step's 280 minutes in five and leaves room for a share the machine that answers for them all has to repeat.
-MACHINE_BYTES = 25_000_000
+# less than two thirds of the step's 280 minutes. It runs its share in so many passes: one that a dead worker breaks off costs
+# the machine that answers for them all a part of a share, and a further pass costs the slowest machine two or three minutes.
+MACHINE_BYTES, MACHINE_PASSES = 25_000_000, 4
 
 
 def _cpu_default() -> int:
@@ -390,36 +391,36 @@ def _sealed(inventory: dict) -> dict:
             for key, value in inventory.items()}
 
 
-def _taken_over(source, root, held, record) -> set:
-    """Put the parts of this run's xdist pass that other machines finished (``--part``) beside its own passes: their labels.
+def _taken_over(source, machines, root, held, record) -> set:
+    """Put the passes that the machines sharing this run finished (``--part``) beside its own: their labels.
 
-    A part counts when the post-merge check would count its pass had it run here. What one that ended early saw stays under
-    ``cut/`` for that check (no second run excuses a crash), and this run does the part itself. ``record["parts"]`` says of
-    each why it runs here, or nothing."""
+    A pass counts when the post-merge check would count it had it run here. What one that broke off saw stays under ``cut/``
+    for that check (no second run excuses a crash), and its modules run here. ``record["shared"]`` says of each pass why it
+    runs here, or nothing."""
     from scripts.post_merge_check import unfinished
 
-    record["parts"], record["cut"] = dict.fromkeys(held, "its own machine left nothing"), {}
+    shared, record["cut"] = dict.fromkeys(held, "no machine left it"), {}
     numbers = lambda path: [int(part) for part in path.parent.name.split("-") if part.isdecimal()]  # noqa: E731
-    for path in sorted(source.glob("*/selection.json"), key=numbers, reverse=True):  # a later attempt of a part comes first
+    for path in sorted(source.glob("*/selection.json"), key=numbers, reverse=True):  # a later attempt of a machine comes first
         try:
             theirs = json.loads(path.read_text(encoding="utf-8"))
-            (number, count), files = theirs["part"], theirs["files"]
-            label = [*held][number - 1]
+            same, passes = (theirs["part"][1], theirs["files"]) == (machines, record["files"]), theirs["outcomes"]
         except (OSError, ValueError, KeyError, TypeError, IndexError):
             continue
-        if not record["parts"][label]:
-            continue
-        why = unfinished(path.parent, label) if (count, files) == (len(held), record["files"]) else "chose other tests"
-        if not why:
+        for label in [label for label in passes if shared.get(label)]:
+            if why := unfinished(path.parent, label) if same else "it chose other tests":
+                shared[label] = f"on its machine: {why}"
+                if (path.parent / label).is_dir():
+                    record["cut"][f"cut/{path.parent.name}/{label}"] = label
+                    shutil.copytree(path.parent / label, root / "cut" / path.parent.name / label, dirs_exist_ok=True)
+                continue
+            shared[label] = ""
             shutil.copytree(path.parent / label, root / label, dirs_exist_ok=True)
-            record["outcomes"][label], record["inventory"][label] = theirs["outcomes"][label], theirs["inventory"][label]
-        elif (path.parent / label).is_dir():
-            shutil.copytree(path.parent / label, root / "cut" / path.parent.name, dirs_exist_ok=True)
-            record["cut"][f"cut/{path.parent.name}"] = label
-        record["parts"][label] = why and f"on its own machine the pass {why}"
-    for label, why in record["parts"].items():
-        print(f"=== {label}: " + (f"runs here ({why})" if why else "done on a machine of its own"), flush=True)
-    return {label for label, why in record["parts"].items() if not why}
+            record["outcomes"][label], record["inventory"][label] = passes[label], theirs["inventory"][label]
+    record["shared"], record["machines"] = shared, machines
+    for label, why in shared.items():
+        print(f"=== {label}: " + (f"runs here ({why})" if why else "done on another machine"), flush=True)
+    return {label for label, why in shared.items() if not why}
 
 
 def _selected(args, evidence) -> int:
@@ -450,11 +451,11 @@ def _selected(args, evidence) -> int:
     record["inventory"] = {}
     # One reading divides the xdist pass; each part then reserves for itself, and a run that holds slots now may have ended.
     admitted = admission(_cpu_default(), alone=True)
-    number, machines = args.part or (0, args.parts)  # a machine that shares the xdist pass runs its part of it and no more
+    number, machines = args.part or (0, args.parts)  # a machine that shares the run does its passes of the xdist pass and no more
 
-    def held() -> dict:  # the modules of each part this run answers for
-        divided = parts(selection.files, admitted, machines)
-        return {label: files for place, (label, files) in enumerate(divided.items(), 1) if number in (0, place)}
+    def held() -> dict:  # the modules of each part of the xdist pass this run answers for
+        divided = parts(selection.files, admitted, machines * MACHINE_PASSES)
+        return {label: files for place, (label, files) in enumerate(divided.items(), 1) if not number or place % machines == number % machines}
 
     record["outcomes"] = dict.fromkeys((*held(), *(() if number else ("serial",))), "skipped")
     output = root / "selection.json"
@@ -473,7 +474,7 @@ def _selected(args, evidence) -> int:
         selection = dataclasses.replace(selection, tier="selected", files=tuple(path for files in held().values() for path in files))
     else:
         if machines and args.parts_from:
-            taken = _taken_over(args.parts_from, root, held(), record)
+            taken = _taken_over(args.parts_from, machines, root, held(), record)
             output.write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")  # whatever cuts this run, their reds stand
         code, node = _node_lane(selection.node_tests) if selection.node_tests else _node_lane()  # (): its glob finds none
         record["node"] = "success" if code == 0 else "failure"
@@ -494,7 +495,7 @@ def _selected(args, evidence) -> int:
     try:
         probe = write_worker_probe(root)  # its admission is the one its pass reserves
         passes = in_parts(selection_passes(whole, probe_module=probe, temp_root=root), whole.files, admitted,
-                          temp_root=root, machines=machines) if code == 0 or args.keep_going else []
+                          temp_root=root, count=machines * MACHINE_PASSES) if code == 0 or args.keep_going else []
         for spec in passes:
             if spec.label in taken or number and spec.label not in record["outcomes"]:
                 continue  # another machine's
@@ -790,9 +791,9 @@ def main(argv: list[str] | None = None, *, caller_dir: pathlib.Path | None = Non
     parser.add_argument("--plan", action="store_true",
                         help="with --selected: run nothing, name the machines that share the xdist pass (`parts` of GITHUB_OUTPUT)")
     parser.add_argument("--part", type=_share, metavar="K/N",
-                        help="with --selected: only part K of the xdist pass divided between N machines")
+                        help="with --selected: only what machine K of N does of the xdist pass, in a few passes of its own")
     parser.add_argument("--parts", type=int, default=0, metavar="N",
-                        help="with --selected: divide the xdist pass as the N machines of --part do")
+                        help="with --selected: divide the xdist pass as the N machines of --part did")
     parser.add_argument("--parts-from", type=pathlib.Path, metavar="DIR",
                         help="with --selected --parts: the evidence those machines left, one directory each; what no machine "
                              "finished runs here")
