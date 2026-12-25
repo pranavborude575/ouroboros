@@ -717,6 +717,14 @@ def _selected_pass(outcome, inventory, session, red) -> tuple[int, str]:
     return calls, ""
 
 
+def unfinished(evidence: Path, label: str) -> str:
+    """Why this check could not count the pass `label` of the selected run recorded in `evidence`, "" when it could."""
+    selection = _read_json(Path(evidence) / "selection.json") or {}
+    inventory = (selection.get("inventory") or {}).get(label) or {}
+    session = read_session(Path(evidence) / label, session_id=inventory.get("session"))
+    return _selected_pass((selection.get("outcomes") or {}).get(label), inventory, session, _failure_phases(session))[1]
+
+
 def classify(evidence: Path, *, run=run_pytest, node=run_node_lane, lint=None, size=None,
              read_source=working_source, checkpoint=lambda record: None) -> dict:
     """FAILED and FLAKY of the selected run after exactly one more execution of each red.
@@ -737,7 +745,7 @@ def classify(evidence: Path, *, run=run_pytest, node=run_node_lane, lint=None, s
         return record
     record["base"] = selection.get("base")
     record["selection"] = {key: selection.get(key) for key in ("tier", "file_count", "available", "node", "outcome", "outcomes",
-                                                               "deferred_full", "node_tests")}  # None: the whole lane
+                                                               "deferred_full", "node_tests", "parts")}  # None: the whole lane
     outcomes_by_lane = selection["outcomes"] if isinstance(selection.get("outcomes"), dict) else {}
     inventories = selection["inventory"] if isinstance(selection.get("inventory"), dict) else {}
     found = {}  # id -> (pass, why)
@@ -768,6 +776,12 @@ def classify(evidence: Path, *, run=run_pytest, node=run_node_lane, lint=None, s
             calls[label] = count
         if not session["final"] and outcome in ("success", "failure"):
             record.setdefault("diagnostics_incomplete", []).append(label)
+    for folder, label in (selection.get("cut") or {}).items():  # what a part saw on its own machine before it ended early
+        session = read_session(evidence / folder)
+        shared |= _shared(session)
+        for nodeid, phases in _failure_phases(session).items():
+            original_phases.setdefault(nodeid, set()).update(phases)
+            found.setdefault(nodeid, (label, ", ".join(phases.values()) + " on the machine that began the part"))
     if problem := selection.get("node_problem"):
         record["problems"].append(problem)
     elif selection.get("node") == "failure":
@@ -1053,6 +1067,8 @@ def same_run_verdicts(evidence: Path, ids, *, head: str, system: str, run_id: st
         broken = {node.split("::", 1)[0] for node in session["collection"]}
         spoiled.update(bad - expected, _shared(session), (node for node in wanted if node.split("::", 1)[0] in broken))
         reported |= names
+    for folder in (selection.get("cut") or ()) if isinstance(selection, dict) else ():  # red once in this run, on a machine whose part ran again
+        spoiled.update(_failure_phases(read_session(evidence / folder)))
     settled = {node: "passed" if node in passed else "xfailed" for node in sorted(wanted & (passed ^ xfailed) - spoiled)
                if node not in xfailed or ({"parallel", "serial", *outcome_by_pass} <= covered.keys() and seen_in_passes[node] == 1
                    and not any(_inside(node, scope) for skips in covered.values() for scope in skips))}
@@ -1270,6 +1286,9 @@ def render_summary(evidence: Path, merged=(), web: str = "", system: str = "linu
                  + (" A full escalation was deferred to the release matrix: this leg ran the contract floor and what the "
                     "other changes select."
                     if selection.get("deferred_full") else ""))
+    if parts := selection.get("parts"):
+        lines.append(f"The parallel pass was divided between {len(parts)} machines"
+                     + "".join(f"; {label} ran here ({_cell(why)})" for label, why in parts.items() if why) + ".")
     if calls := selection.get("calls"):
         lines.append("Pytest calls: " + ", ".join(f"{label} {count}" if count else f"{label} empty"
                                                  for label, count in calls.items()) + ".")
