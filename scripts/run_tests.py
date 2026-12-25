@@ -70,7 +70,7 @@ SESSION_UNAVAILABLE = "evidence-session-unavailable"
 # seven minutes a megabyte (AMD family 25, four workers, 24 December 2026; the newest needs under two), so a share takes it
 # less than two thirds of the step's 280 minutes. It runs its share in so many passes: one that a dead worker breaks off costs
 # the machine that answers for them all a part of a share, and a further pass costs the slowest machine two or three minutes.
-MACHINE_BYTES, MACHINE_PASSES = 25_000_000, 4
+MACHINE_BYTES, MACHINE_PASSES = 1_000_000, 4
 # How many times an xdist pass goes on after a test took its worker with it (``_goes_on``). A hanging test costs a quarter of an
 # hour and what it left some minutes, so beside its share the slowest machine has time for three.
 FURTHER_ROUNDS = 3
