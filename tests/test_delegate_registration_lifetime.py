@@ -255,10 +255,12 @@ def test_unknown_authority_or_reserved_owner_keeps_registration(tmp_path, monkey
 
 
 @pytest.mark.parametrize('adopter', [False, True])
-@pytest.mark.parametrize('read, released', [('not_yet', False), ('transient', False), ('older_final', False),
+@pytest.mark.parametrize('read, released', [('observation_not_saved', False), ('legacy_observation_unknown', True),
+                                            ('not_yet', False), ('transient', False),
+                                            ('older_final', False),
                                             ('final', True), ('whole', True), ('final_beside_a_passing_failure', True),
                                             ('saved_final_gone', True)])
-def test_an_ended_run_whose_answer_is_still_to_be_read_keeps_its_registration(tmp_path, read, released, adopter):
+def test_an_ended_run_whose_answer_is_still_to_be_read_keeps_its_registration(tmp_path, read, released, adopter, monkeypatch):
     """An ordinary run settled, its task line over: even a short final may have an earlier part that only the collector's
     read returns, and after a release there is nothing left to read. The registration stays until the answer is kept here
     or that read ended for good; an end that belongs to an earlier final says nothing about this one. What failed beside
@@ -279,8 +281,18 @@ def test_an_ended_run_whose_answer_is_still_to_be_read_keeps_its_registration(tm
             'summary': {'state': 'succeeded', 'spendUsd': 0, 'spendEstimated': False},
             'primaryOutput': {'path': 'final/answer.md', 'text': text, 'bytes': len(text), 'truncated': False}})
 
-    assert ended('the end')['settled']
-    if read not in ('not_yet', 'whole'):
+    if read == 'observation_not_saved':
+        emit = custody.emit
+        with monkeypatch.context() as refuse:
+            refuse.setattr(custody, "emit", lambda root, kind, facts: False if kind == custody.TERMINAL_OBSERVED
+                           else emit(root, kind, facts))
+            assert ended('the end')['settled']
+    elif read == 'legacy_observation_unknown':
+        assert custody.emit(tmp_path, custody.SETTLED, {"run_id": row.run_id, "task_id": row.task_id,
+                                                        "state": "succeeded", "cost_usd": 0})
+    else:
+        assert ended('the end')['settled']
+    if read not in ('observation_not_saved', 'legacy_observation_unknown', 'not_yet', 'whole'):
         entry = current.run(tmp_path, row.run_id)
         output = {} if read == 'saved_final_gone' else {'terminal_sha': entry.terminal_source['sha256'], 'generation': 'body',
                                                         'retry': 'transient' if read == 'transient' else 'changed_input'}
@@ -292,6 +304,11 @@ def test_an_ended_run_whose_answer_is_still_to_be_read_keeps_its_registration(tm
         collected(tmp_path, gateway, row.run_id)
     sweep(tmp_path, gateway, set())
     assert gateway.removed == (['project'] if released else [])
+    if read == 'observation_not_saved':
+        assert ended('the end')['settled']
+        collected(tmp_path, gateway, row.run_id)
+        sweep(tmp_path, gateway, set())
+        assert gateway.removed == ['project']
 
 
 @pytest.mark.parametrize('engine', ['gone', 'away'])

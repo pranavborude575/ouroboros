@@ -94,7 +94,9 @@ def collection_pending(entry, root=None) -> bool:
 
 
 def _held(entry) -> bool:
-    return (not entry.settled or entry.project_owned or collection_pending(entry)
+    from ouroboros.delegate_capture_attempt import observation_due
+
+    return (not entry.settled or entry.project_owned or observation_due(entry) or collection_pending(entry)
             or ((entry.engine_ref or {}).get("kind") == "remote" and not entry.remote_copy_retired)  # its host copy
             or (entry.mode != "plan" and (entry.snapshot_id or (entry.resource_ref.get("workspace_kind") == "directory"
                                       and entry.resource_ref.get("strategy") == "copy"))

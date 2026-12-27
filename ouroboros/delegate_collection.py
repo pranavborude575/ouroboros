@@ -24,7 +24,7 @@ from ouroboros import delegate_custody_current as current
 from ouroboros import delegate_feed
 from ouroboros.delegate_custody_current import collection_pending
 from ouroboros.delegate_capture_attempt import (collection_due, record_attempt, GENERATION, failure_retry, output_owed,
-                                                capture_required, legacy_cap, record_fact_snapshot)
+                                                capture_required, legacy_cap, observation_due, record_fact_snapshot)
 from ouroboros.delegate_directory import is_in_place_run
 from ouroboros.delegate_named_evidence import saved_named_evidence
 from ouroboros.delegate_containment import granted_shape as _shape, hold_found_runs, hold_to_grant
@@ -321,7 +321,8 @@ def record_terminal_money(root, entry, detail: dict, *, failures=None) -> dict:
             "parent_task_id": entry.parent_task_id, "route": entry.route_id,
             "source": entry.source, "category": entry.category, "model": observed.get("model", ""),
             "observed_attempt": observed, "state": str(summary.get("state") or ""), **failed,
-            "preserve_containment": True, "billed_by": "peer", "peer_cost": peer_cost,
+            "preserve_containment": True, "terminal_observation_required": True,
+            "billed_by": "peer", "peer_cost": peer_cost,
             "cost_usd": None, "cost_final": True,
             "spend_disclosed": False, "spend_estimated": False, "cost_partial": False,
             "credential_profile_id": "", "access_profile": str(summary.get("effectiveAccess") or ""),
@@ -383,7 +384,7 @@ def record_terminal_money(root, entry, detail: dict, *, failures=None) -> dict:
             "parent_task_id": entry.parent_task_id, "route": entry.route_id,
             "source": entry.source, "category": entry.category, "model": observed.get("model", ""),
             "observed_attempt": observed, "state": str(summary.get("state") or ""), **failed,
-            "preserve_containment": True,
+            "preserve_containment": True, "terminal_observation_required": True,
             "cost_usd": spend, "cost_final": cash["cost_final"],
             "spend_disclosed": spend is not None, "spend_estimated": cash["cost_estimated"], "cost_partial": cash["cost_partial"],
             "credential_profile_id": profile, "access_profile": access, "engine_locator": engine_locator(detail)})
@@ -635,14 +636,14 @@ def collect_terminal(root, run_id: str, *, gateway=None, detail: dict | None = N
                 _collection_failure(entry, "observation", exc, failures)
             else:
                 if upgraded:
-                    if read_custody is not None:
-                        entry = read_run(root, run_id) or entry
+                    newer = read_run(root, run_id) or entry
                     try:
-                        if read_custody is None:
-                            entry = read_run(root, run_id) or entry
-                        detail = _read_source(root, entry, entry.terminal_source)
+                        newer_detail = _read_source(root, newer, newer.terminal_source)
                     except Exception as exc:
                         _collection_failure(entry, "observation", exc, failures)
+                    else:
+                        entry, detail = newer, newer_detail
+        read_terminal_sha = entry.terminal_source.get("sha256")
         fact_snapshot = None
         if retry_output:
             if not (stopped is not None and stopped()):
@@ -726,10 +727,10 @@ def collect_terminal(root, run_id: str, *, gateway=None, detail: dict | None = N
             fresh = read_run(root, run_id)
             named = fresh.named_evidence
             retry = ("transient" if closing or transient or not fresh.settled
-                     or named.get("retry") == "transient" else "changed_input" if output_owed(fresh) else "")
+                     or named.get("retry") == "transient" else "changed_input" if output_owed(fresh, terminal_sha=read_terminal_sha) else "")
             if due or retry_final:
                 record_attempt(root, fresh, generation=generation, retry=retry, errors=errors,
-                               output=output_attempt, fact_snapshot=fact_snapshot)
+                               output=output_attempt, fact_snapshot=fact_snapshot, terminal_sha=read_terminal_sha)
             elif fact_snapshot is not None:  # an earlier answer's pass: its address joins the attempt already made
                 record_fact_snapshot(root, fresh, fact_snapshot)
             # What this pass mirrored is owed until custody holds it, with the answer's row or the attempt's, and so is
@@ -1355,8 +1356,7 @@ class BodyRuntime:
                 recovered_writers_changed(self.root, [entry])
             else:
                 woken.append(entry)
-        return _Held(stamp, entry, not entry.review_owned and not entry.terminal_source
-                     and (not entry.settled or bool(entry.terminal_state)),
+        return _Held(stamp, entry, observation_due(entry, legacy=True),
                      collection_due(entry, generation=self.runtime_id), self.runtime_id)
 
     def _held(self) -> dict:

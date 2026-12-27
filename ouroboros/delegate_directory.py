@@ -60,7 +60,7 @@ def is_in_place_run(record) -> bool:
 
 def direct_writer_ended(entry) -> bool:
     """Whether custody proves this direct writer's end: a terminal state the engine reported, from its sourced observation
-    or SETTLED, or CLOSED_ABSENT, the owning store's proven absence (settled, never in the ledger). A SETTLED row that
+    or SETTLED, or CLOSED_ABSENT, the owning store's proven absence (settlement without a new bill). A SETTLED row that
     names no terminal state proves nothing."""
     reported = entry.terminal_state in custody.TERMINAL_STATES and (entry.settled or entry.terminal_source)
     return bool(reported or entry.settled and not entry.ledger_recorded)

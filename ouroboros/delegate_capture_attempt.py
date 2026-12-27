@@ -61,10 +61,12 @@ def failure_retry(exc, *, first_directory_entry=None):
     return "transient" if retryable else "changed_input"
 
 
-def output_owed(entry):
+def output_owed(entry, *, terminal_sha=None):
     """The final output still owes work. Earlier-answer debt lives in the published output itself."""
+    if terminal_sha is None:
+        terminal_sha = entry.terminal_source.get("sha256")
     return (not entry.output_source or not entry.output_complete
-            or entry.output_terminal_sha != entry.terminal_source.get("sha256"))
+            or entry.output_terminal_sha != terminal_sha)
 
 
 def apply_output_spilled(custody, row):
@@ -156,12 +158,27 @@ def collection_due(entry, *, generation=GENERATION, recapture=False):
             or (attempt.get("retry") == "transient" and attempt.get("generation") != generation))
 
 
+def observation_due(entry, *, legacy=False) -> bool:
+    """The body still owes an engine observation, even after a terminal bill landed.
+    An old row already held for other reasons can still be observed as before; a legacy
+    missing source alone is not proof of debt and must not reopen or hold old history."""
+    if (entry.review_owned or entry.terminal_source or entry.closed_absent_store_id
+            or entry.terminal_observation_owed is False):
+        return False
+    return (not entry.settled or bool(entry.terminal_state and (
+        entry.terminal_observation_owed is True or legacy and entry.terminal_observation_owed is None)))
+
+
 def answer_unread(entry) -> bool:
-    """Whether the collector will read an ended ordinary run's answer from its engine again: the output is still owed, and
-    no attempt was made for this very final, or the output's own read failed for a passing reason. Even a short final may
+    """Whether the collector will read an ended ordinary run's answer from its engine again: the terminal observation
+    is still owed, or its output is owed and no attempt was made for this very final, or the output's own read failed for a passing reason. Even a short final may
     have an earlier part only that read returns. An attempt that never got to the output, its saved final gone, is no
     reason to wait. A reviewer's run and a deep self-review are ``delegate_registration_policy.review_use``'s to say."""
-    if entry.review_owned or entry.source == "deep_self_review" or not (entry.terminal_source and output_owed(entry)):
+    if entry.review_owned or entry.source == "deep_self_review":
+        return False
+    if not entry.terminal_source:
+        return entry.settled and observation_due(entry)
+    if not output_owed(entry):
         return False
     attempt = entry.collection_attempt
     read = attempt.get("output") or {}
@@ -169,10 +186,13 @@ def answer_unread(entry) -> bool:
             or read.get("retry") == "transient" and read.get("terminal_sha") == entry.terminal_source.get("sha256"))
 
 
-def record_attempt(root, entry, *, generation=GENERATION, retry="", errors=(), output=None, fact_snapshot=None):
+def record_attempt(root, entry, *, generation=GENERATION, retry="", errors=(), output=None, fact_snapshot=None,
+                   terminal_sha=None):
     from ouroboros import delegate_custody as custody
 
     outcome = {"inputs": inputs(entry), "generation": generation, "retry": retry, "errors": list(errors)}
+    if terminal_sha is not None:  # The post-collection row can already name another observer's final.
+        outcome["inputs"]["terminal_sha"] = terminal_sha
     output = entry.collection_attempt.get("output") if output is None else output
     if output:
         outcome["output"] = output

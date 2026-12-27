@@ -46,7 +46,7 @@ Code: `delegate_accepted.py`.
 
 ### Collecting results
 
-The server saves the answer, the cost and the changed files of an ended run without waiting for the task that started it. Reviewers' runs are collected by their review. The collector never starts a run, answers its question or applies a result, but it asks a run with wider rights than it was given to stop. It closes only results that leave nothing to decide, such as a saved investigation or an unchanged copy; changes that may be applied wait for me.
+The server saves the answer, the cost and the changed files of an ended run without waiting for the task that started it. A new bill without a saved terminal observation records a debt that holds an ordinary run and its registration until the observation arrives or its own engine confirms absence. Missing sources on legacy closed runs cannot prove unread answers and reopen nothing; legacy held runs are still observed as before. Each collection attempt names the final it read, so a newer final still earns its own read. Reviewers' runs are collected by their review. The collector never starts a run, answers its question or applies a result, but it asks a run with wider rights than it was given to stop. It closes only results that leave nothing to decide, such as a saved investigation or an unchanged copy; changes that may be applied wait for me.
 
 Saving is not reading: my context shows `DELEGATED RESULT AVAILABLE` until the whole answer has reached the task that judges it, or `DELEGATED RESULT NEVER READ` if only a part did or that task's attempt has ended.
 

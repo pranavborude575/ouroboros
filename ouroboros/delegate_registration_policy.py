@@ -1339,7 +1339,7 @@ STARTED_PROGRESS_FLAGS: Tuple[str, ...] = (
 # its spend disclosure, the engine's model/profile/locators and an unresolved fault,
 # or the owner's recorded terminal-wake acknowledgement.
 STARTED_SETTLEMENT_FACTS: Tuple[str, ...] = (
-    "terminal_state", "terminal_reason", "engine_model", "access_profile", "closed_absent_store_id", "review_successor",
+    "terminal_state", "terminal_reason", "engine_model", "access_profile", "terminal_observation_owed", "closed_absent_store_id", "review_successor",
     "spend_disclosed", "spend_estimated", "cost_usd", "cost_partial",
     "settled_at", "engine_locator", "terminal_ack_attempt")
 # Binding/authority facts are FIRST-WINS (R1-2): a later idempotent STARTED row

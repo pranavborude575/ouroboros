@@ -415,6 +415,154 @@ def driven_runtime(tmp_path, monkeypatch, capture_child):  # noqa: F811
         runtime.close(wait=True)
 
 
+def test_settled_adopted_run_still_owes_terminal_observation(tmp_path, monkeypatch, money, driven_runtime):  # noqa: F811
+    from ouroboros.delegate_capture_attempt import answer_unread
+    _, _, tick = driven_runtime
+    entry = started(tmp_path, project_id="adopted")
+    emit = custody.emit
+    with monkeypatch.context() as refused:
+        refused.setattr(custody, "emit", lambda root, kind, row: False if kind == custody.TERMINAL_OBSERVED
+                        else emit(root, kind, row))
+        assert custody.settle_run(tmp_path, None, entry, terminal())["settled"]
+    fresh = current.run(tmp_path, entry.run_id)
+    assert fresh.settled and fresh.terminal_state == "succeeded" and not fresh.terminal_source
+    assert fresh.terminal_observation_owed is True
+    folded = current.fold(list(custody.custody_rows(tmp_path)))
+    assert folded["runs"][entry.run_id][0]["terminal_observation_owed"] is True
+    assert folded["runs"][entry.run_id][1] == current.HELD
+    assert not fresh.project_owned and not fresh.snapshot_id
+    assert entry.run_id in current.held_runs(tmp_path)
+    assert answer_unread(fresh), "the registration must not archive this run while its answer is owed"
+    tick()
+    tick()
+    final = current.run(tmp_path, entry.run_id)
+    assert final.terminal_source and final.output_complete and final.terminal_observation_owed is False
+    assert body.retained_payload(tmp_path, final)["primary_output"]["text"] == "complete answer"
+    assert len(money) == 1
+    assert not answer_unread(final) and entry.run_id not in current.held_runs(tmp_path)
+
+
+def test_peer_settlement_also_records_missing_observation_without_local_billing(tmp_path, monkeypatch, money):  # noqa: F811
+    from ouroboros.delegate_capture_attempt import answer_unread
+    from ouroboros.execution_domain import PEER_ENGINE
+
+    entry = started(tmp_path, engine_ref={"kind": PEER_ENGINE, "place_id": "fixture", "link_id": "fixture"})
+    detail = terminal()
+    detail["peerCost"] = {"known_usd": 0.25, "final": True}
+    emit = custody.emit
+    with monkeypatch.context() as refused:
+        refused.setattr(custody, "emit", lambda root, kind, row: False if kind == custody.TERMINAL_OBSERVED
+                        else emit(root, kind, row))
+        result = custody.settle_run(tmp_path, None, entry, detail)
+    assert result["settled"] and result["peer_billed"] and not money
+    fresh = current.run(tmp_path, entry.run_id)
+    assert fresh.terminal_observation_owed is True and answer_unread(fresh)
+    assert entry.run_id in current.held_runs(tmp_path)
+    assert body.collect_terminal(tmp_path, entry.run_id, detail=detail)["status"] == "collected"
+    after = current.run(tmp_path, entry.run_id)
+    assert after.terminal_observation_owed is False and after.output_complete
+    assert not answer_unread(after) and not money
+
+
+@pytest.mark.parametrize("store_id", ["", "own-store"], ids=["legacy-unbound", "bound"])
+def test_settled_observation_debt_ends_only_on_owning_store_absence(tmp_path, monkeypatch, money, store_id):  # noqa: F811
+    from ouroboros.delegate_capture_attempt import answer_unread
+    from ouroboros.gateways.claudexor import ClaudexorUnavailable
+
+    entry = started(tmp_path, daemon_store_id=store_id)
+    emit = custody.emit
+    with monkeypatch.context() as refused:
+        refused.setattr(custody, "emit", lambda root, kind, row: False if kind == custody.TERMINAL_OBSERVED
+                        else emit(root, kind, row))
+        assert custody.settle_run(tmp_path, None, entry, terminal())["settled"]
+    fresh = current.run(tmp_path, entry.run_id)
+    gateway = SimpleNamespace(engine_ref=None, store_identity=store_id)
+    missing = ClaudexorUnavailable("run_not_found", "gone", status_code=404)
+    if store_id:
+        missing.problem = {"context": {"storeId": "another-store"}}
+        with pytest.raises(ClaudexorUnavailable, match="absence is unproven"):
+            custody.close_absent_run(tmp_path, gateway, fresh, "body_observation_absent", absence=missing)
+        assert entry.run_id in current.held_runs(tmp_path)
+    missing.problem = {"context": {"storeId": store_id}}
+    with monkeypatch.context() as refuse:
+        refuse.setattr(custody, "emit", lambda root, kind, row: False if kind == custody.CLOSED_ABSENT
+                       else emit(root, kind, row))
+        custody.close_absent_run(tmp_path, gateway, fresh, "body_observation_absent", absence=missing)
+    assert fresh.settled and entry.run_id in current.held_runs(tmp_path)
+    assert current.run(tmp_path, entry.run_id).terminal_observation_owed is True
+    custody.close_absent_run(tmp_path, gateway, fresh, "body_observation_absent", absence=missing)
+    assert custody.record_started(tmp_path, entry)  # a late duplicate receipt cannot reopen this debt
+    closed = current.run(tmp_path, entry.run_id)
+    assert closed.terminal_observation_owed is False and closed.settled and closed.ledger_recorded
+    assert closed.terminal_state == "succeeded" and not closed.terminal_source
+    assert entry.run_id not in current.held_runs(tmp_path) and not answer_unread(closed)
+    assert len(money) == 1
+    folded = current.fold(list(custody.custody_rows(tmp_path)))
+    assert folded["runs"][entry.run_id][0]["terminal_observation_owed"] is False
+    assert folded["runs"][entry.run_id][1] == current.CLOSED
+
+
+@pytest.mark.parametrize("owned", [False, True], ids=["closed-adopter", "held-creator"])
+def test_legacy_settled_row_does_not_invent_observation_debt(tmp_path, money, driven_runtime, owned):  # noqa: F811
+    from ouroboros import store
+    from ouroboros.delegate_capture_attempt import answer_unread
+    _, _, tick = driven_runtime
+    entry = started(tmp_path, project_id="legacy-project", project_owned=owned)
+    # The older body wrote a terminal bill but no explicit observation-debt fact.
+    assert custody.emit(tmp_path, custody.SETTLED, {"run_id": entry.run_id, "task_id": entry.task_id,
+                                                   "state": "succeeded", "cost_usd": 0})
+    old = current.run(tmp_path, entry.run_id)
+    raw = vars(old).copy()
+    raw.pop("terminal_observation_owed")
+    with store.open_store(tmp_path, write=True) as txn:
+        txn.put_custody(entry.run_id, raw, state=current.HELD if owned else current.CLOSED)
+    assert current.run(tmp_path, entry.run_id).terminal_observation_owed is None
+    folded = current.fold(list(custody.custody_rows(tmp_path)))["runs"][entry.run_id]
+    assert folded[0]["terminal_observation_owed"] is None
+    assert folded[1] == (current.HELD if owned else current.CLOSED)
+    assert not answer_unread(old), "legacy absence of a source is no proof an unread answer remains"
+    tick()
+    tick()
+    after = current.run(tmp_path, entry.run_id)
+    if owned:
+        assert after.terminal_observation_owed is False and after.output_complete
+        assert body.retained_payload(tmp_path, after)["primary_output"]["text"] == "complete answer"
+    else:
+        assert after.terminal_observation_owed is None and not after.terminal_source
+        assert entry.run_id not in current.held_runs(tmp_path)
+    assert not money  # the old settlement is never billed again
+
+
+def test_new_final_arriving_while_collecting_earlier_final_earns_its_own_read(
+        tmp_path, monkeypatch, money, driven_runtime):  # noqa: F811
+    from ouroboros import usage_accounting
+    from ouroboros.delegate_capture_attempt import answer_unread, collection_due
+    runtime, clock, tick = driven_runtime
+    entry = started(tmp_path, project_id="adopted")
+    assert body.observe_run(tmp_path, entry, terminal(text="first answer"))
+    initial = current.run(tmp_path, entry.run_id).terminal_source["sha256"]
+    record = usage_accounting.record_subscription_session
+
+    def newer_final(*args, **kwargs):
+        record(*args, **kwargs)
+        assert body.observe_run(tmp_path, entry, terminal(text="later complete answer", seq=5))
+
+    monkeypatch.setattr(usage_accounting, "record_subscription_session", newer_final)
+    tick()
+    held = current.run(tmp_path, entry.run_id)
+    assert held.output_terminal_sha == initial != held.terminal_source["sha256"]
+    assert held.collection_attempt["inputs"]["terminal_sha"] == initial
+    assert held.collection_attempt["retry"] == ""
+    assert collection_due(held, generation=runtime.runtime_id)
+    assert answer_unread(held)
+    tick()
+    final = current.run(tmp_path, entry.run_id)
+    assert final.output_terminal_sha == final.terminal_source["sha256"]
+    assert body.retained_payload(tmp_path, final)["primary_output"]["text"] == "later complete answer"
+    assert len(money) == 1
+    assert not answer_unread(final) and entry.run_id not in current.held_runs(tmp_path)
+
+
 def test_unchanged_money_debt_rests_but_facts_and_explicit_request_are_immediate(
         tmp_path, monkeypatch, driven_runtime, caplog):
     from ouroboros import usage_accounting, config

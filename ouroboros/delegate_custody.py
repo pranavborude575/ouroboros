@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, ContextManager, Dict, Iterator, List, Optional, Tuple  # noqa: F401
 
 from ouroboros._usage_rows import REVIEW_ATTRIBUTION_KEYS  # noqa: F401 -- delegate_pending uses the facade
+from ouroboros.delegate_capture_attempt import apply_output_spilled, observation_due, pin_answer_folder
 from ouroboros.delegate_custody_usage import (
     disclosed_spend,
     disclosed_tokens,  # noqa: F401 -- public custody vocabulary used by collection
@@ -176,6 +177,7 @@ class RunCustody:
     authority_fingerprint: str = ""
     ledger_recorded: bool = False
     settled: bool = False
+    terminal_observation_owed: Optional[bool] = None  # None: legacy unknown; False: observed or proven absent.
     closed_absent_store_id: str = ""  # Exact CLOSED_ABSENT, distinct from a terminal bill.
     terminal_state: str = ""  # Engine terminal observation; independent of monetary settlement.
     terminal_source: Dict[str, Any] = field(default_factory=dict)
@@ -715,7 +717,7 @@ def _apply(state: Dict[str, RunCustody], row: Dict[str, Any]) -> None:
                 return  # No arrival-order resurrection or undocumented correction.
             custody.terminal_state = terminal
             custody.terminal_reason = str(row.get("reason") or "")
-            custody.terminal_source = dict(source)
+            custody.terminal_source, custody.terminal_observation_owed = dict(source), False
             custody.pending_interaction_ids = []
         elif not custody.terminal_state:
             custody.interaction_source = dict(source)
@@ -731,9 +733,7 @@ def _apply(state: Dict[str, RunCustody], row: Dict[str, Any]) -> None:
     elif kind == SETTLED_UNREAD:
         custody.unread_disclosed = True
     elif kind == OUTPUT_SPILLED:
-        from ouroboros.delegate_capture_attempt import apply_output_spilled  # beside ``output_owed``, which reads it back
-
-        apply_output_spilled(custody, row)
+        apply_output_spilled(custody, row)  # beside ``output_owed``, which reads it back
     elif kind == OUTPUT_CONSUMED:
         ack_sha = str(row.get("sha256") or "")
         # The ack is HASH-BOUND: it marks consumed only the content it actually names.
@@ -750,8 +750,7 @@ def _apply(state: Dict[str, RunCustody], row: Dict[str, Any]) -> None:
         if isinstance(row.get("outcome"), dict):
             setattr(custody, "named_evidence" if kind == NAMED_EVIDENCE_RETAINED else "collection_attempt",
                     copy.deepcopy(row["outcome"]))
-            from ouroboros.delegate_capture_attempt import pin_answer_folder  # a late folder of the answer's own
-            pin_answer_folder(custody)
+            pin_answer_folder(custody)  # a late folder of the answer's own
     elif (kind == CAPTURE_JOB_CHANGED and isinstance(row.get("outcome"), dict)
           and row.get("expected_id") == custody.capture_job.get("id", "")):
         custody.capture_job = copy.deepcopy(row["outcome"])
@@ -774,6 +773,8 @@ def _apply(state: Dict[str, RunCustody], row: Dict[str, Any]) -> None:
         # PROJECT_RETIRED is the only discharging row (historical logs always
         # emitted it before SETTLED, so replay is unaffected).
         custody.ledger_recorded = custody.settled = True
+        if row.get("terminal_observation_required") is True and custody.terminal_observation_owed is None:
+            custody.terminal_observation_owed = not bool(custody.terminal_source)
         custody.terminal_state = str(row.get("state") or "") or custody.terminal_state
         custody.terminal_reason = str(row.get("outcome_reason") or "") or custody.terminal_reason
         custody.settled_at = str(row.get("ts") or "") or custody.settled_at
@@ -794,8 +795,8 @@ def _apply(state: Dict[str, RunCustody], row: Dict[str, Any]) -> None:
         if str(row.get("task_id") or "") == custody.task_id:  # only the owner's own transcript
             custody.terminal_ack_attempt = str(row.get("attempt_key") or "")
     elif kind == CLOSED_ABSENT:
-        # The run leaves open custody without a bill; registration release is separate.
-        custody.settled = True
+        # The run no longer owes observation; no new bill, and registration release is separate.
+        custody.settled, custody.terminal_observation_owed = True, False
         if (row.get("task_id"), row.get("invocation_id"), row.get("daemon_store_id")) == (
                 custody.task_id, custody.invocation_id, custody.daemon_store_id):
             custody.closed_absent_store_id = custody.daemon_store_id
@@ -1244,19 +1245,20 @@ def close_absent_run(drive_root: Any, gateway: Any, custody: RunCustody, reason:
 
     with actor_decision_lock(drive_root, custody.task_id):
         current = run(drive_root, custody.run_id) or custody
-        if current.settled:
+        if current.settled and not observation_due(current, legacy=True):
             custody.settled = True
             return
         if not _absence_provable(current, absence, gateway):
             raise ClaudexorUnavailable("daemon_store_identity_unproven", "Run absence is unproven in its owning store")
-        custody.settled = emit(drive_root, CLOSED_ABSENT, {
+        closed = emit(drive_root, CLOSED_ABSENT, {
             "run_id": custody.run_id, "task_id": custody.task_id, "route": custody.route_id,
             "project_id": custody.project_id, "reason": reason, "daemon_store_id": answering_store_id(absence),
             "invocation_id": current.invocation_id,
         })
+        custody.settled = current.settled or closed
     # Network retirement is independent of the closed fact, outside the actor lock.
     retire_project(drive_root, gateway, custody)
-    if custody.settled:
+    if closed:
         # The fault projection has its OWN writer pair: reconciliation never passes _cancel_result to clear it.
         resolve_containment_fault(drive_root, custody, "closed_absent")
         from ouroboros.delegate_capture_attempt import refresh_after_absence
