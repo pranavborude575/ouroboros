@@ -414,6 +414,7 @@ def ready_copies(tmp_path, monkeypatch):
     from ouroboros.unindexed import COPIES
 
     root, copies = _root(tmp_path, "data"), tmp_path.resolve() / "wtroot" / COPIES
+    monkeypatch.setenv("OUROBOROS_DATA_DIR", str(root))
     monkeypatch.setenv("OUROBOROS_SUBAGENT_WORKTREE_ROOT", str(copies.parent))
     monkeypatch.setattr(server_maintenance, "DATA_DIR", root)
     monkeypatch.setattr("supervisor.queue.task_settlement_liveness", _probe("none"))
